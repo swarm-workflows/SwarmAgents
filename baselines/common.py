@@ -55,8 +55,14 @@ def configure_execution(runtime: dict) -> None:
 def configure_runtime_estimate(config: dict) -> str:
     """Apply `job_selection.runtime_estimate` exactly as a SWARM agent does, so a baseline
     prices a job by the same runtime (trace or predicted) as the SWARM cell beside it."""
-    return Job.configure_runtime_estimate(
-        (config.get("job_selection") or {}).get("runtime_estimate"))
+    source = (config.get("job_selection") or {}).get("runtime_estimate")
+    if str(source).lower() == "predicted_slot":
+        # A baseline has no per-slot predictor; running it on the submit-time estimate under
+        # this label would compare two different things.
+        raise ValueError(
+            "job_selection.runtime_estimate: predicted_slot is not implemented for the "
+            "baselines; use 'predicted' (the submit-time estimate) or 'trace'")
+    return Job.configure_runtime_estimate(source)
 
 
 def executor_workers(runtime: dict) -> int:

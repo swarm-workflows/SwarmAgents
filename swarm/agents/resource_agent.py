@@ -153,7 +153,9 @@ def resolve_runtime_estimate(job_cfg: dict) -> str:
     """Resolve `job_selection.runtime_estimate` and apply it process-wide.
 
     ``trace`` (default, and every run before 2026-12-01) prices a job by its recorded
-    `wall_time`; ``predicted`` prices it by the submit-time `runtime_prediction`, falling back
+    `wall_time`; ``predicted_slot`` prices each (job, agent) pair by the prediction for that
+    agent's slot (`swarm/prediction/slot.py`, leaf agents only) and is ``predicted`` wherever
+    no slot answer exists; ``predicted`` prices it by the submit-time `runtime_prediction`, falling back
     to `wall_time` for a job that carries none. The simulated sleep is the trace `wall_time`
     under both. Validation lives in `Job.configure_runtime_estimate`, which refuses an unknown
     value; see docs/RUNTIME_PREDICTION_PLAN.md.
@@ -244,6 +246,7 @@ class _HostAdapter(ConsensusHost):
                 job.from_dict(job_data)
                 if job.state == ObjectState.PENDING:
                     self.agent.queues.pending_queue.add(job)
+                    self.agent._prefetch_slot_predictions(job)
                     self.agent.queues.pending_event.set()
                 return job
         except Exception as e:
@@ -711,6 +714,7 @@ class ResourceAgent(Agent):
         self.coordinator_cost_matrix = resolve_coordinator_cost_matrix(job_cfg)
         self.cost_model = resolve_cost_model(job_cfg)
         self.runtime_estimate = resolve_runtime_estimate(job_cfg)
+        self.slot_predictor = self._make_slot_predictor(job_cfg)
         self.pbft_counter_propose = resolve_pbft_counter_propose(self.config.get("consensus", {}))
         self._refuse_unsupported_delegation_policy()
 
@@ -1319,6 +1323,7 @@ class ResourceAgent(Agent):
                     job = Job()
                     job.from_dict(record)
                     self.queues.pending_queue.add(job)
+                    self._prefetch_slot_predictions(job)
                     self.queues.pending_event.set()
                 self._replay_pending_consensus(job_id)
             else:
@@ -1461,6 +1466,7 @@ class ResourceAgent(Agent):
                 job_obj = Job()
                 job_obj.from_dict(job)
                 self.queues.pending_queue.add(job_obj)
+                self._prefetch_slot_predictions(job_obj)
             # Job is (now) locally known — replay any consensus messages that raced ahead
             # of it so our votes aren't lost (mirrors ColmenaAgent's replay).
             self._replay_pending_consensus(job_id)
@@ -3204,6 +3210,61 @@ class ResourceAgent(Agent):
 
         return self.resource_usage_score(allocated=allocations, total=self.capacities)
 
+    def _make_slot_predictor(self, job_cfg: dict):
+        """The per-slot predictor under `runtime_estimate: predicted_slot`, else None.
+
+        A missing URL or an unknown key in `job_selection.slot_prediction` is refused. The
+        block is ignored, with a warning, under any other estimate.
+        """
+        block = (job_cfg or {}).get("slot_prediction")
+        if self.runtime_estimate != "predicted_slot":
+            if block:
+                self.logger.warning(
+                    "[CONFIG] job_selection.slot_prediction is IGNORED: runtime_estimate is "
+                    "%r, and the block is read only under 'predicted_slot'.",
+                    self.runtime_estimate)
+            return None
+        from swarm.prediction.slot import SlotPredictor
+        predictor = SlotPredictor.from_config(block, logger=self.logger)
+        predictor.start()
+        return predictor
+
+    def _slot_block(self, job: Job, capacities, count: bool = True) -> Optional[dict]:
+        """The prediction for `job` on a slot of `capacities`, or None. Never blocks.
+
+        Leaf agents only: a coordinator's `capacities` are its subtree's aggregate, which is
+        no slot a job runs on, so it prices with the submit-time estimate.
+        """
+        predictor = getattr(self, "slot_predictor", None)
+        if predictor is None or capacities is None or int(self.topology.level) != 0:
+            return None
+        return predictor.lookup(job, capacities, count=count)
+
+    def _record_slot_prediction(self, job: Job) -> None:
+        """Write what this agent's own slot was predicted to take onto the job it is about
+        to run, for the error columns. Bookkeeping: it can never fail the job."""
+        if getattr(self, "slot_predictor", None) is None:
+            return
+        try:
+            block = self._slot_block(job, self.capacities, count=False)
+            if block is not None:
+                job.slot_prediction = block
+        except Exception as exc:
+            self.logger.debug(f"[SLOT_PRED] recording for {job.job_id} failed: {exc}")
+
+    def _prefetch_slot_predictions(self, job: Job) -> None:
+        """Queue `job` on this agent's slot and its peers' as soon as it is known, so the
+        answers are usually cached before the first cost is computed."""
+        predictor = getattr(self, "slot_predictor", None)
+        if predictor is None or int(self.topology.level) != 0:
+            return
+        try:
+            slots = [self.capacities] + [getattr(a, "capacities", None)
+                                         for a in list(self.neighbor_map.values())]
+            predictor.prefetch(job, slots)
+        except Exception as exc:  # an optimisation; never a reason to drop the job
+            self.logger.debug(f"[SLOT_PRED] prefetch for {job.job_id} failed: {exc}")
+
     def _job_sig(self, job: Job) -> tuple:
         caps = job.capacities
         spec = job.quantum
@@ -3235,6 +3296,9 @@ class ResourceAgent(Agent):
             # The estimate the cost is computed from, so a cached cost cannot outlive it.
             round(job.estimated_wall_time(), 3),
             job.decision_job_type() or "",
+            # Moves when per-slot answers land, so a cost priced from the fallback while the
+            # answer was in flight is not served from the cache afterwards.
+            getattr(getattr(self, "slot_predictor", None), "generation", 0),
             job.required_dtns(),
             quantum_sig,
             job.sub_role,
@@ -3344,8 +3408,13 @@ class ResourceAgent(Agent):
         # `decision_job_type`: the type as classified from the runtime ESTIMATE, so the
         # weights and the time penalty see one runtime. `job.job_type` stays the trace label
         # that failure simulation is keyed by.
-        if job.decision_job_type():
-            jt = job.decision_job_type()
+        # Under `predicted_slot` both come from the prediction for THIS slot (`total`), when
+        # one has arrived.
+        slot_runtime = Job._usable_prediction(self._slot_block(job, total))
+        decision_type = (job.job_type_for(slot_runtime) if slot_runtime is not None
+                         else job.decision_job_type())
+        if decision_type:
+            jt = decision_type
 
             # Resource emphasis (scale relative to config)
             if "cpu_bound" in jt:
@@ -3435,7 +3504,8 @@ class ResourceAgent(Agent):
 
         # Effective runtime includes the quantum component estimated from the
         # backend's CLOPS: iterations * shots * depth / CLOPS
-        effective_wall_time = job.estimated_wall_time()
+        effective_wall_time = (slot_runtime if slot_runtime is not None
+                               else job.estimated_wall_time())
         if job.quantum is not None and backend is not None:
             effective_wall_time += job.quantum.estimated_quantum_time(backend.clops)
 
@@ -3962,6 +4032,14 @@ class ResourceAgent(Agent):
             # `job_selection.runtime_estimate` this agent priced with. Absent from payloads
             # written before 2026-12-01, which all priced with the trace `wall_time`.
             "runtime_estimate": getattr(self, "runtime_estimate", "trace"),
+            # `runtime.execution.mode`: tells the collector whether a prediction is scored
+            # against the recorded `wall_time` (simulate) or the measured runtime (real).
+            "execution_mode": str(((getattr(self, "runtime_config", None) or {})
+                                   .get("execution") or {}).get("mode", "simulate")).lower(),
+            # Per-slot predictor counters under `predicted_slot` (None otherwise). `fallbacks`
+            # over `lookups` is the share of prices that used the submit-time estimate.
+            "slot_prediction": (self.slot_predictor.stats()
+                                if getattr(self, "slot_predictor", None) is not None else None),
             "inbound_fetch_deferred": int(getattr(self, "inbound_fetch_deferred", 0)),
             "fd_refreshed_stale_view": int(getattr(self, "fd_refreshed_stale_view", 0)),
             "fd_skipped_stale_view": int(getattr(self, "fd_skipped_stale_view", 0)),
@@ -4749,6 +4827,7 @@ class ResourceAgent(Agent):
             # logger so its own account of what happened lands with the rest of the run.
             job.logger = self.logger
             self.logger.info(f"[EXECUTE] Starting job {job_id} on agent {self.agent_id}")
+            self._record_slot_prediction(job)
             self.metrics.executed_jobs.append(job_id)
             if job.sub_role == "quantum":
                 # Split hybrid: produce snapshot batches into the measurement layer
@@ -5174,6 +5253,8 @@ class ResourceAgent(Agent):
                              level=self.topology.level,
                              group=self.topology.group)
         self.logger.info(f"Agent {self.agent_id} marked as shutting_down in Redis")
+        if getattr(self, "slot_predictor", None) is not None:
+            self.slot_predictor.stop()
 
         if self.swim is not None:
             try:

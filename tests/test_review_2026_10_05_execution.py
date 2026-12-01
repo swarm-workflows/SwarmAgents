@@ -182,7 +182,7 @@ class TestRefusalsAreRecorded:
         save_jobs(jobs, str(run_dir))
         with open(run_dir / "all_jobs.csv") as f:
             rows = list(csv.reader(f))
-        assert rows[0][-1] == "refused"
+        assert "refused" in rows[0]      # the prediction columns follow it since 2026-12-01
         assert all(len(r) == len(rows[0]) for r in rows)
         m = run_metrics(run_dir, expected_jobs=3)
         assert m["exit_failures"] == 2

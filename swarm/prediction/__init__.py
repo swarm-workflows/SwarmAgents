@@ -7,6 +7,7 @@ from swarm.prediction.client import (  # noqa: F401
     RuntimePredictionError,
     RuntimePredictorClient,
     features_for_job,
+    job_inputs,
     pegasus_job_name,
     predict_jobs,
 )

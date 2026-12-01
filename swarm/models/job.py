@@ -32,6 +32,7 @@ from swarm.models.capacities import Capacities
 from swarm.models.data_node import DataNode
 from swarm.models.execution import ExecutionSpec
 from swarm.models.quantum import QuantumSpec
+from swarm.prediction.client import job_inputs
 
 
 class Job(Object):
@@ -107,6 +108,14 @@ class Job(Object):
         # prediction written there would be executed rather than tested. See
         # swarm/prediction/client.py and `estimated_wall_time`.
         self._runtime_prediction: Optional[dict] = None
+        # The slot-independent inputs of the runtime predictor (transformation, Pegasus job
+        # name, input bytes and file count), so an agent can ask for its own slot's
+        # prediction. None for a job with no transformation name (every synthetic job).
+        self._prediction_inputs: Optional[dict] = None
+        # The prediction for the slot that RAN the job, written by the executing agent under
+        # `runtime_estimate: predicted_slot`. Same shape as `_runtime_prediction`; kept
+        # beside it so the two can be scored against the same job.
+        self._slot_prediction: Optional[dict] = None
         self._reasoning_time: Optional[float] = None
         self._delegation_failed = False
         self._delegation_failed_count: int = 0
@@ -383,6 +392,21 @@ class Job(Object):
         with self.lock:
             self._runtime_prediction = prediction if isinstance(prediction, dict) else None
 
+    @property
+    def prediction_inputs(self) -> Optional[dict]:
+        with self.lock:
+            return self._prediction_inputs
+
+    @property
+    def slot_prediction(self) -> Optional[dict]:
+        with self.lock:
+            return self._slot_prediction
+
+    @slot_prediction.setter
+    def slot_prediction(self, prediction: Optional[dict]):
+        with self.lock:
+            self._slot_prediction = prediction if isinstance(prediction, dict) else None
+
     @staticmethod
     def _usable_prediction(prediction: Optional[dict]) -> Optional[float]:
         """`predicted_s` from a prediction block when it is a finite, non-negative number."""
@@ -407,8 +431,12 @@ class Job(Object):
     #   trace     — the recorded `wall_time` (every run before 2026-12-01)
     #   predicted — `runtime_prediction.predicted_s`, falling back to `wall_time` for a job
     #               that carries no prediction
+    #   predicted_slot — a leaf agent prices each (job, agent) pair by the prediction for
+    #               THAT agent's slot, fetched by `swarm/prediction/slot.py`. That lives in
+    #               the agent; at the Job level, and for anything with no slot to price
+    #               (coordinators, the bandit context) or no answer yet, this is `predicted`.
     # It never changes how long a simulated job sleeps; that stays the trace `wall_time`.
-    RUNTIME_ESTIMATES = ("trace", "predicted")
+    RUNTIME_ESTIMATES = ("trace", "predicted", "predicted_slot")
     _RUNTIME_ESTIMATE: str = "trace"
 
     @classmethod
@@ -427,7 +455,7 @@ class Job(Object):
         return source
 
     def _estimated_wall_time_unlocked(self) -> float:
-        if self._RUNTIME_ESTIMATE == "predicted":
+        if self._RUNTIME_ESTIMATE != "trace":
             predicted = self._usable_prediction(self._runtime_prediction)
             if predicted is not None:
                 return predicted
@@ -957,6 +985,8 @@ class Job(Object):
             snap_cap_alloc = self._capacity_allocations
             snap_wall_time = self._wall_time
             snap_prediction = dict(self._runtime_prediction) if self._runtime_prediction else None
+            snap_pred_inputs = dict(self._prediction_inputs) if self._prediction_inputs else None
+            snap_slot_prediction = dict(self._slot_prediction) if self._slot_prediction else None
             snap_data_in = list(self.data_in)
             snap_data_out = list(self.data_out)
             snap_state = self._state
@@ -998,6 +1028,8 @@ class Job(Object):
             ),
             "wall_time": snap_wall_time,
             "runtime_prediction": snap_prediction,
+            "prediction_inputs": snap_pred_inputs,
+            "runtime_prediction_slot": snap_slot_prediction,
             "data_in": [dn.to_dict() for dn in snap_data_in],
             "data_out": [dn.to_dict() for dn in snap_data_out],
             "state": snap_state.value,
@@ -1054,6 +1086,12 @@ class Job(Object):
         parsed_prediction = job_data.get("runtime_prediction")
         if not isinstance(parsed_prediction, dict) or not parsed_prediction:
             parsed_prediction = None
+        # Stored by the converter or by an earlier `to_dict`; otherwise derived from the
+        # record while it still carries `workflow` and `transformation`.
+        parsed_pred_inputs = job_inputs(job_data)
+        parsed_slot_prediction = job_data.get("runtime_prediction_slot")
+        if not isinstance(parsed_slot_prediction, dict) or not parsed_slot_prediction:
+            parsed_slot_prediction = None
         parsed_data_in = [DataNode.from_dict(d) for d in (job_data.get("data_in") or [])]
         parsed_data_out = [DataNode.from_dict(d) for d in (job_data.get("data_out") or [])]
         parsed_state = ObjectState(job_data["state"]) if job_data.get("state") else ObjectState.PENDING
@@ -1141,6 +1179,8 @@ class Job(Object):
             self._capacity_allocations = parsed_cap_alloc
             self._wall_time = float(parsed_wall_time) if parsed_wall_time is not None else None
             self._runtime_prediction = parsed_prediction
+            self._prediction_inputs = parsed_pred_inputs
+            self._slot_prediction = parsed_slot_prediction
             self.data_in = parsed_data_in
             self.data_out = parsed_data_out
             self._state = parsed_state
@@ -1200,6 +1240,11 @@ class Job(Object):
             if self._RUNTIME_ESTIMATE == "trace":
                 return self._job_type
             return self._classify(self._estimated_wall_time_unlocked())
+
+    def job_type_for(self, runtime_s: float) -> str:
+        """The job type this job would have if it ran for `runtime_s`: for a decision that
+        prices one (job, slot) pair by that slot's own prediction. Never stored."""
+        return self._classify(runtime_s)
 
     def _classify(self, wt: float) -> str:
         with self.lock:

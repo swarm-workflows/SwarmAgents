@@ -7,9 +7,10 @@ carried on each job and optionally used when pricing it.
 - Service code: <https://github.com/pegasus-isi/Jobs-Runtime-Prediction>
 - Model: <https://github.com/pegasus-isi/pegasus/tree/main/packages/pegasus-runtime/src/Pegasus/runtime/models>
 
-Status (2026-12-01): Phases 1 and 2 implemented (submit-time) and smoke-tested against the
-real `api.py` serving the Pegasus `pegasus_oracle_model.pkl` (§6). Phase 0's parity check,
-and Phases 3 and 4, are open.
+Status (2026-12-01): Phases 1 to 3 are implemented, and Phase 4's error columns and campaign
+arm are in place. Smoke-tested against the real `api.py` serving the Pegasus
+`pegasus_oracle_model.pkl` (§6) and run locally end to end (§7). Open: Phase 0's parity
+check, the campaign on the remote fleet, and time-weighting the backlog (§4, Phase 4).
 
 ## 1. What the service offers
 
@@ -109,19 +110,79 @@ and Phases 3 and 4, are open.
 - Each agent's metrics payload reports `runtime_estimate`; `evaluation/collect.py` exports
   it as a column (`mixed` when agents disagree).
 
-### Phase 3: per-agent prediction (open, optional)
+### Phase 3: per-agent prediction (done)
 
-Each agent asks for its own slot's prediction, which is the only way to use the model's
-host features. It must be prefetched off the inbound and consensus threads and cached per
-transformation and input-size bucket, and it adds a network dependency to selection.
+`job_selection.runtime_estimate: predicted_slot`. A leaf agent prices each (job, agent)
+pair by the prediction for that agent's slot (its cores and RAM), which is the only way to
+use the model's host features: its own slot and each peer's, since the cost matrix prices
+both.
 
-### Phase 4: measurement (open)
+- `swarm/prediction/slot.py`, `SlotPredictor`: a cache filled by one background thread per
+  agent. `lookup()` never waits. A miss returns None and queues the key, the cost function
+  prices with the submit-time estimate (then the trace `wall_time`), and the miss is
+  counted as a fallback. Jobs are also queued as they enter the pending queue (own slot
+  and peers'), so most answers are cached before the first price.
+- Cache key: transformation, leading token of the Pegasus job name (all the service reads
+  of it), input bytes rounded to `input_size_sig_digits` (default 2; 0 = exact), input file
+  count, slot cores, slot RAM. The rounded size is what is sent, so an entry is the model's
+  answer for exactly the features recorded in it.
+- The cost cache key carries the predictor's generation, so a cost priced from a fallback
+  is re-priced once answers land. The time penalty and the per-type weights both read the
+  slot's runtime (`Job.job_type_for`).
+- A service failure never reaches the cost function: the key is retried after `retry_s`,
+  and `errors` counts it. There is no startup refusal for an unreachable service; the
+  validity column is `slotpred_fallback_share`, the share of all prices made without a
+  slot prediction for any reason (answer pending or failed, no transformation name,
+  unusable slot; the three counts are exported separately).
+- Where there is no slot to price, the estimate is `predicted`: coordinators (their
+  capacities are a subtree aggregate), the bandit context, jobs with no transformation
+  name, and `Job.estimated_wall_time()` itself. The centralized baselines refuse
+  `predicted_slot`.
+- Job records carry `prediction_inputs` (transformation, job name, input bytes, file
+  count), written by the converter from the profile and otherwise derived by
+  `Job.from_dict`, so a corpus needs no submit-time prediction to be priced by slot.
+- The executing agent writes its own slot's prediction to the record as
+  `runtime_prediction_slot`, beside the submit-time `runtime_prediction`.
+- Config, read only under `predicted_slot` (`url` required, unknown keys refused):
 
-- Per-job prediction error against the trace `wall_time` (simulate) or the measured runtime
-  (real execution), as collector columns, split by prediction status.
-- A campaign arm comparing `runtime_estimate: trace` and `predicted`.
-- Time-weighting the utilization backlog by the estimate, if the arm shows the time penalty
-  alone moves nothing.
+  ```yaml
+  job_selection:
+    runtime_estimate: predicted_slot
+    slot_prediction:
+      url: http://database:8010
+      cpu_speed_mhz: 2600        # one value for every slot; Swarm records no CPU speed
+      hostname: unknown
+      timeout_s: 5
+      input_size_sig_digits: 2
+      retry_s: 30
+  ```
+
+- Every agent must reach the URL. The compose entry publishes the service on
+  `127.0.0.1` only; a remote fleet needs it on the internal interface, and not beyond it
+  (§2, fact 5).
+
+Not done: LLM agents' prompts still read the trace `wall_time`; CPU speed is one
+configured constant, not measured per host.
+
+### Phase 4: measurement (columns and arm done; campaign and backlog open)
+
+- **Error columns (done).** Every jobs CSV carries `wall_time`, `predicted_s`,
+  `predicted_lower_s`, `predicted_upper_s`, `prediction_status` and the `slot_*`
+  equivalents. `evaluation/collect.py` reports, for the submit-time prediction (`pred_*`)
+  and the per-slot one (`slotpred_*`): jobs predicted, unpredicted and unscored, then
+  `median_ratio` (predicted / reference), `median_ape_pct`, `mae_s`, `spearman`,
+  `interval_coverage_pct`, and the first three again per status (`pred_normal_*`,
+  `pred_zero_shot_*`, ...). `pred_reference` says what the prediction was scored against:
+  the measured runtime when every agent ran `execution.mode: real`, otherwise the trace
+  `wall_time`, because a simulated job sleeps a clamped `wall_time`.
+- **Slot predictor counters (done).** `slotpred_lookups`, `_hits`, `_bypassed`,
+  `_fallback_share`, `_fallbacks`, `_no_inputs`, `_no_slot`, `_errors`, `_agents_with_errors`, from each agent's metrics payload.
+- **Campaign arm (done, not yet run on the fleet).** `campaigns/pred-arm.yml`: one corpus,
+  one seeded Mesh-30 fleet, three cells that differ only in `runtime_estimate`; configs
+  from `campaigns/make_pred_configs.py`. A local rehearsal is in §7.
+- **Time-weighting the utilization backlog (open).** The plan made this conditional on the
+  arm showing that the time penalty alone moves nothing. The local rehearsal cannot settle
+  that (§7), so it waits for the fleet campaign on a workload the model knows.
 
 ## 5. Running it
 
@@ -141,10 +202,14 @@ python predict_runtimes.py --jobs-dir converted_jobs/ --url http://127.0.0.1:801
 
 # 4. Price jobs with the prediction: in the base config
 #    job_selection:
-#      runtime_estimate: predicted
+#      runtime_estimate: predicted          # or predicted_slot, with slot_prediction.url
+
+# 5. The three-arm comparison
+python3 campaigns/make_pred_configs.py --url http://database:8010
+python campaign.py campaigns/pred-arm.yml --dry-run
 ```
 
-Tests: `tests/test_runtime_prediction.py`.
+Tests: `tests/test_runtime_prediction.py`, `tests/test_slot_prediction.py`.
 
 ## 6. Smoke test against the real service (2026-12-01)
 
@@ -172,3 +237,52 @@ What this shows:
 - **The reference slot moves the number.** Re-predicting with an 8-core, 32 GB slot changed
   `inspiral-FULL_DATA-L1_ID4` from 264.5 s to 586.8 s and `level1` from 100.5 s to 100.0 s.
   Record the slot with any result; it is in every job's `runtime_prediction.features`.
+
+## 7. Local rehearsal of the three arms (2026-12-01)
+
+Ten agents on one machine (mesh, Snow, `--seed 42`, so one fleet), the 547-job `pegasus`
+profile set converted with predictions from the real service, sleeps capped at 10 s, three
+repeats per arm through `campaign.py`. All nine runs ended `ok`: 547 of 547 jobs completed,
+the same 10 non-zero exits replayed from the trace, 0 jobs run twice.
+
+| | `trace` | `predicted` | `predicted_slot` |
+|---|---|---|---|
+| Makespan (s), three runs | 259, 197, 217 | 211, 208, 203 | 230, 214, 214 |
+| Scheduling latency, mean (s) | 20.5, 21.8, 22.3 | 21.4, 20.3, 20.9 | 19.9, 18.9, 19.8 |
+| Scheduling latency, p95 (s) | 51.8, 54.9, 52.6 | 52.2, 50.2, 49.5 | 49.0, 46.6, 48.6 |
+| Jain fairness | 0.40 | 0.40 | 0.40 |
+| Prices made without a slot prediction | n/a | n/a | 2.3 %, 2.3 %, 2.3 % |
+| of which: answer not yet arrived | n/a | n/a | 0.3 %, 0.5 %, 0.4 % |
+| Slot predictor errors | n/a | n/a | 0 |
+
+Prediction error against the trace `wall_time` (identical in every run, since the corpus
+and the slots are fixed):
+
+| Status | Jobs | Submit-time, median predicted / recorded | Per-slot, median predicted / recorded |
+|--------|------|-----|-----|
+| `NORMAL` | 138 | 1.6 | 1.8 to 1.9 |
+| `ZERO_SHOT` | 399 | 241 | 429 |
+
+Ten jobs have no transformation name and no prediction. Rank correlation over all 537
+predicted jobs is negative (-0.10 submit-time, -0.20 per-slot), and 13 % of recorded
+runtimes fall inside the submit-time 90 % interval.
+
+What this shows, and what it does not:
+
+- **The mechanism works.** Per-slot prediction ran with no service errors. 2.3 % of prices
+  were made without a slot prediction: about 2 % for the ten jobs that have no
+  transformation name, and under 0.5 % because the answer had not arrived yet.
+- **No scheduling effect can be claimed.** Makespan overlaps across all three arms.
+  Mean scheduling latency under `predicted_slot` was below every `trace` run (18.9 to 19.9 s
+  against 20.5 to 22.3 s), but that is three repeats on one machine.
+- **The model does not fit this workload.** Three quarters of the jobs are `ZERO_SHOT`,
+  and their estimates are two orders of magnitude above the recorded runtimes. An arm run
+  on this corpus measures the model's fallback, not the model.
+- **Per-slot is not more accurate here.** On the `NORMAL` jobs it is slightly worse than
+  the reference slot. A possible reason, not tested: the fleet's slots (8 to 32 cores) are
+  far from the 1-core request the reference slot assumes and from the hosts the model was
+  trained on.
+
+So the condition for time-weighting the backlog ("the time penalty alone moves nothing")
+is not decided by this rehearsal. It needs the fleet campaign on a workload whose
+transformations the model has seen.

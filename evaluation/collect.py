@@ -530,6 +530,121 @@ def execution_evidence(agents: dict[str, dict]) -> dict[str, Any]:
     }
 
 
+#: (column prefix, predicted, lower, upper, status) for the two predictions a job can carry.
+_PREDICTION_FAMILIES = (
+    ("pred", "predicted_s", "predicted_lower_s", "predicted_upper_s", "prediction_status"),
+    ("slotpred", "slot_predicted_s", "slot_lower_s", "slot_upper_s", "slot_prediction_status"),
+)
+_PREDICTION_STATUSES = ("NORMAL", "SPARSE", "ZERO_SHOT", "RULE_BASED")
+
+
+def prediction_metrics(jobs: pd.DataFrame, agents: dict[str, dict]) -> dict[str, Any]:
+    """Runtime-prediction error, per job, for the submit-time (`pred_*`) and per-slot
+    (`slotpred_*`) predictions, overall and split by the model's status.
+
+    The reference (`pred_reference`) is the measured runtime (`completed_at - started_at`)
+    when every agent reported `execution_mode: real`, else the recorded `wall_time`: a
+    simulated job sleeps a clamped and scaled `wall_time`, so its measured runtime says
+    nothing about the model. `*_median_ratio` is predicted / reference (1.0 = unbiased),
+    `*_median_ape_pct` the median absolute percentage error, `*_interval_coverage_pct` the
+    share of scored jobs whose reference lies inside the model's interval, `*_spearman` the
+    rank correlation (what a scheduler that only orders jobs needs).
+
+    A family is absent when no job carries that prediction, so an unpredicted run does not
+    read as an error-free one. `*_jobs_unpredicted` and `*_jobs_unscored` are validity
+    columns: read them before any error.
+    """
+    if jobs is None or jobs.empty or "wall_time" not in jobs.columns:
+        return {}
+    modes = {str(p.get("execution_mode")) for p in agents.values()
+             if isinstance(p, dict) and p.get("execution_mode")}
+    measured = modes == {"real"}
+    if measured:
+        started = _numeric(jobs, "started_at")
+        completed = _numeric(jobs, "completed_at")
+        reference = (completed - started).where((started > 0) & (completed > 0))
+    else:
+        reference = _numeric(jobs, "wall_time")
+    out: dict[str, Any] = {}
+    for prefix, col, lower_col, upper_col, status_col in _PREDICTION_FAMILIES:
+        if col not in jobs.columns:
+            continue
+        predicted = _numeric(jobs, col)
+        have = predicted.notna()
+        if not have.any():
+            continue
+        scored = have & reference.notna() & (reference > 0)
+        out[f"{prefix}_jobs"] = int(have.sum())
+        out[f"{prefix}_jobs_unpredicted"] = int((~have).sum())
+        out[f"{prefix}_jobs_unscored"] = int((have & ~scored).sum())
+
+        def _errors(tag: str, mask: pd.Series) -> None:
+            pred, ref = predicted[mask], reference[mask]
+            out[f"{tag}_scored"] = int(mask.sum())
+            if not mask.any():
+                return
+            out[f"{tag}_median_ratio"] = float((pred / ref).median())
+            out[f"{tag}_median_ape_pct"] = float(((pred - ref).abs() / ref).median() * 100.0)
+            out[f"{tag}_mae_s"] = float((pred - ref).abs().mean())
+
+        _errors(prefix, scored)
+        if scored.sum() >= 3 and predicted[scored].nunique() > 1 \
+                and reference[scored].nunique() > 1:
+            # Spearman as Pearson on ranks: pandas' method="spearman" needs scipy.
+            out[f"{prefix}_spearman"] = float(
+                predicted[scored].rank().corr(reference[scored].rank()))
+        lower, upper = _numeric(jobs, lower_col), _numeric(jobs, upper_col)
+        bounded = scored & lower.notna() & upper.notna()
+        if bounded.any():
+            inside = (reference[bounded] >= lower[bounded]) & (reference[bounded] <= upper[bounded])
+            out[f"{prefix}_interval_coverage_pct"] = float(inside.mean() * 100.0)
+        if status_col in jobs.columns:
+            status = jobs[status_col].astype(str).str.upper()
+            for name in _PREDICTION_STATUSES:
+                mask = scored & (status == name)
+                if (have & (status == name)).any():
+                    _errors(f"{prefix}_{name.lower()}", mask)
+    if out:
+        out["pred_reference"] = "measured" if measured else "trace"
+    return out
+
+
+def slot_prediction_metrics(agents: dict[str, dict]) -> dict[str, Any]:
+    """Fleet totals of the per-slot predictor counters (`runtime_estimate: predicted_slot`).
+
+    `slotpred_fallback_share` is the share of ALL prices a leaf agent made that did not use a
+    slot prediction, whatever the reason: the validity column for the cell's label. Its
+    numerator is `slotpred_bypassed` = `slotpred_fallbacks` (no answer yet, or the service
+    failed for the key) + `slotpred_no_inputs` (the job has no transformation name) +
+    `slotpred_no_slot` (unusable capacities). Until 2026-12-01 16:00 it counted the first
+    term only, which understated it. Absent when no agent ran a slot predictor.
+    """
+    blocks = [p["slot_prediction"] for p in agents.values()
+              if isinstance(p, dict) and isinstance(p.get("slot_prediction"), dict)]
+    if not blocks:
+        return {}
+    total = {k: sum(int(b.get(k) or 0) for b in blocks)
+             for k in ("lookups", "hits", "fallbacks", "no_inputs", "no_slot", "requests",
+                       "rows", "errors", "unusable")}
+    bypassed = total["fallbacks"] + total["no_inputs"] + total["no_slot"]
+    priced = total["hits"] + bypassed
+    return {
+        "slotpred_agents": len(blocks),
+        "slotpred_lookups": total["lookups"],
+        "slotpred_hits": total["hits"],
+        "slotpred_bypassed": bypassed,
+        "slotpred_fallback_share": round(bypassed / priced, 6) if priced else float("nan"),
+        "slotpred_fallbacks": total["fallbacks"],
+        "slotpred_no_inputs": total["no_inputs"],
+        "slotpred_no_slot": total["no_slot"],
+        "slotpred_requests": total["requests"],
+        "slotpred_rows": total["rows"],
+        "slotpred_errors": total["errors"],
+        "slotpred_unusable": total["unusable"],
+        "slotpred_agents_with_errors": sum(1 for b in blocks if int(b.get("errors") or 0)),
+    }
+
+
 def instrumentation_metrics(agents: dict[str, dict], meta: dict | None = None,
                             levels: dict[str, int] | None = None) -> dict[str, Any]:
     """P0-4 columns: message cost, finalization, delegation context age, LLM token cost.
@@ -720,6 +835,7 @@ def instrumentation_metrics(agents: dict[str, dict], meta: dict | None = None,
 
     out["agents_reporting"] = len(agents)
     out.update(execution_evidence(agents))
+    out.update(slot_prediction_metrics(agents))
     if have_restarts:
         # Reselection churn from the agents' own counters. `jobs_restarted` is DISTINCT jobs
         # any agent reset after `reselection_timeout_s`; `restarts_total` counts every agent's
@@ -1117,6 +1233,7 @@ def run_metrics(run_dir: Path, expected_jobs: int | None) -> dict[str, Any]:
         "tier_copies_per_job": round(len(raw) / n_unique, 4) if n_unique else float("nan"),
         "exit_failures": int((exit_status.notna() & (exit_status != 0) & is_complete).sum()),
     }
+    metrics.update(prediction_metrics(jobs, read_agent_metrics(run_dir)))
     # Of those failures, the ones real execution REFUSED to start (staging, runtime, spec): a
     # configuration problem, not the workflow failing. Absent for exports that predate the
     # column, so an unmeasured run does not read as refusal-free (§61).

@@ -287,6 +287,14 @@ def _map_data_nodes(files_list: Optional[list],
 # Mapper — single profile → SwarmAgents job dict + warnings
 # ---------------------------------------------------------------------------
 
+def _prediction_inputs(job: dict, profile: dict) -> Optional[dict]:
+    try:
+        from swarm.prediction.client import job_inputs
+    except ImportError:
+        return None
+    return job_inputs(job, profile)
+
+
 def map_profile(profile: dict, job_number: int,
                 min_wall_time: float = 0.1,
                 default_cores: float = 1.0,
@@ -336,6 +344,14 @@ def map_profile(profile: dict, job_number: int,
         "should_fail": should_fail,
         "target_agent": None,
     }
+
+    # The slot-independent inputs of the runtime predictor, from the profile's complete input
+    # list, so an agent predicting for its own slot (`runtime_estimate: predicted_slot`) sends
+    # what a submit-time prediction would. Skipped where `swarm` is not importable (a submit
+    # host): `Job.from_dict` then derives them from the record itself.
+    inputs = _prediction_inputs(job, profile)
+    if inputs is not None:
+        job["prediction_inputs"] = inputs
 
     if exit_unknown:
         warnings.append("outcome unknown: the run recorded no exit code for this job, so it "

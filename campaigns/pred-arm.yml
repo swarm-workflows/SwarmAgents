@@ -1,0 +1,57 @@
+# Runtime-estimate arm (docs/RUNTIME_PREDICTION_PLAN.md, Phase 4): the same Pegasus workload
+# and the same fleet under `job_selection.runtime_estimate: trace | predicted | predicted_slot`.
+# The three cells differ in that one key (campaigns/make_pred_configs.py; regenerate, never
+# edit). The simulated sleep is the trace wall_time in all three, so any difference is the
+# decision's, not the workload's.
+#
+# Prerequisites:
+#   1. The prediction service reachable from EVERY agent at the URL the slot config names
+#      (default http://database:8010). Its model-upload endpoint is unauthenticated: publish
+#      it on the internal network only.
+#   2. One converted corpus, annotated once, used by all three cells:
+#        python predict_runtimes.py --jobs-dir /export/swarm-wf/pred_corpus \
+#            --url http://database:8010 --runtime-prediction required
+#      Check conversion_summary.json -> runtime_prediction.status_counts first: an arm run on
+#      a workload that is mostly ZERO_SHOT measures the model's fallback, not the model.
+#   3. python3 campaigns/make_pred_configs.py --url http://database:8010
+#
+# Read per cell: pred_* / slotpred_* (prediction error by status), slotpred_fallback_share
+# (share of slot prices that used the submit-time estimate; the slot cell's label is only
+# as good as this is low), then makespan, latency and fairness.
+#
+#   tmux new -s pred 'python3.11 campaign.py campaigns/pred-arm.yml --python python3.11 2>&1 | tee /root/campaign-pred-arm.out'
+out: runs/campaign-pred-arm
+defaults:
+  runner: run_test.py
+  repeats: 5
+  retries: 1
+  timeout_s: 9000
+  args:
+    mode: remote
+    agent-type: resource
+    db-host: database
+    agent-hosts-file: agent_hosts.txt
+    agents-per-host: 1
+    master-fleet-size: 270
+    seed: 42
+    rtt-samples: 20
+    all-dtns: true
+    runtime: 3600
+    topology: mesh
+    agents: 30
+    jobs: 547                  # the number of jobs in the corpus
+    pegasus-jobs-dir: /export/swarm-wf/pred_corpus
+
+gate:
+  redis: {host: database, port: 6379}
+  clock_check: ./fix_slice_clocks.sh --check
+  retries: 3
+  wait_s: 300
+
+cells:
+  - name: pred-mesh30-trace
+    args: {base-config: campaigns/config_pred_trace.yml}
+  - name: pred-mesh30-predicted
+    args: {base-config: campaigns/config_pred_predicted.yml}
+  - name: pred-mesh30-slot
+    args: {base-config: campaigns/config_pred_slot.yml}

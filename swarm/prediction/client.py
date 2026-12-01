@@ -127,15 +127,60 @@ def input_volume(job: dict, profile: Optional[dict] = None) -> Tuple[float, int,
     return total, len(files), unknown
 
 
+def job_inputs(job: dict, profile: Optional[dict] = None) -> Optional[dict]:
+    """The slot-independent model inputs of one job, or None when it has no transformation.
+
+    `transformation`, `job_name` (the Pegasus job name; the model falls back on its leading
+    token for a transformation it does not know), `input_bytes_total`, `input_files_count`.
+    The converter stores this on the record as `prediction_inputs`, so an agent can ask for
+    its own slot's prediction without the profile. Order: the profile when one is given (its
+    input list is complete), else the stored `prediction_inputs`, else the record itself.
+    """
+    stored = job.get("prediction_inputs")
+    if profile is None and isinstance(stored, dict) and stored.get("transformation"):
+        return {
+            "transformation": str(stored["transformation"]),
+            "job_name": str(stored.get("job_name") or job.get("id") or ""),
+            "input_bytes_total": float(stored.get("input_bytes_total") or 0.0),
+            "input_files_count": int(stored.get("input_files_count") or 0),
+        }
+    transformation = transformation_of(job)
+    if not transformation:
+        return None
+    input_bytes, input_files, _unknown = input_volume(job, profile)
+    return {
+        "transformation": transformation,
+        "job_name": pegasus_job_name(job),
+        "input_bytes_total": float(input_bytes),
+        "input_files_count": int(input_files),
+    }
+
+
+def slot_row(inputs: dict, hostname: str, cpu_count: int, cpu_speed_mhz: float,
+             ram_gb: float) -> dict:
+    """One request row: a job's inputs on one execution slot, in the model's units
+    (RAM in kB, CPU speed in MHz, sizes in bytes)."""
+    return {
+        "job_id": inputs["job_name"],
+        "transformation": inputs["transformation"],
+        "hostname": hostname,
+        "cpu_count": int(cpu_count),
+        "cpu_speed": float(cpu_speed_mhz),
+        "ram": round(float(ram_gb) * _KB_PER_GB, 1),
+        "input_bytes_total": float(inputs["input_bytes_total"]),
+        "input_files_count": int(inputs["input_files_count"]),
+    }
+
+
 def features_for_job(job: dict, slot: ReferenceSlot,
                      profile: Optional[dict] = None) -> Optional[dict]:
     """The request row for one job, or None when it has no transformation name.
 
-    The single definition of how a Swarm job maps onto the model's inputs. Units are the
-    model's: RAM in kB, CPU speed in MHz, sizes in bytes.
+    With `job_inputs` and `slot_row`, the single definition of how a Swarm job maps onto
+    the model's inputs.
     """
-    transformation = transformation_of(job)
-    if not transformation:
+    inputs = job_inputs(job, profile)
+    if inputs is None:
         return None
     caps = job.get("capacities") or {}
     cpu_count = slot.cpu_count
@@ -144,17 +189,7 @@ def features_for_job(job: dict, slot: ReferenceSlot,
     ram_gb = slot.ram_gb
     if ram_gb is None:
         ram_gb = float(caps.get("ram") or 0.0)
-    input_bytes, input_files, _unknown = input_volume(job, profile)
-    return {
-        "job_id": pegasus_job_name(job),
-        "transformation": transformation,
-        "hostname": slot.hostname,
-        "cpu_count": int(cpu_count),
-        "cpu_speed": float(slot.cpu_speed_mhz),
-        "ram": round(float(ram_gb) * _KB_PER_GB, 1),
-        "input_bytes_total": float(input_bytes),
-        "input_files_count": int(input_files),
-    }
+    return slot_row(inputs, slot.hostname, cpu_count, slot.cpu_speed_mhz, ram_gb)
 
 
 class RuntimePredictorClient:
@@ -221,7 +256,7 @@ class RuntimePredictorClient:
         return results
 
 
-def _prediction_block(result: dict, features: dict) -> Tuple[Optional[dict], Optional[str]]:
+def prediction_block(result: dict, features: dict) -> Tuple[Optional[dict], Optional[str]]:
     """(the `runtime_prediction` block, None) or (None, why the answer is unusable)."""
     try:
         predicted = float(result["predicted_runtime_s"])
@@ -322,7 +357,7 @@ def predict_jobs(jobs: List[dict], url: Optional[str], mode: Optional[str] = Non
 
     counts: Dict[str, int] = {}
     for job, features, result in zip(row_jobs, rows, results):
-        block, reason = _prediction_block(result if isinstance(result, dict) else {}, features)
+        block, reason = prediction_block(result if isinstance(result, dict) else {}, features)
         if block is None:
             unpredicted.append({"job": job.get("id"), "reason": reason})
             continue

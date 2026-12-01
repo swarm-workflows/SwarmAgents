@@ -235,6 +235,29 @@ def save_agents(agents: list[Any], path: str):
         json.dump(agents, f, indent=2)
 
 
+#: Appended to every jobs CSV (2026-12-01): the trace runtime and the two predictions a job
+#: can carry, so `evaluation/collect.py` can score them. Blank where the job has none.
+PREDICTION_COLUMNS = [
+    'wall_time',
+    'predicted_s', 'predicted_lower_s', 'predicted_upper_s', 'prediction_status',
+    'slot_predicted_s', 'slot_lower_s', 'slot_upper_s', 'slot_prediction_status',
+]
+
+
+def _prediction_cells(job) -> list:
+    def cells(block):
+        if not isinstance(block, dict) or block.get("predicted_s") is None:
+            return ["", "", "", ""]
+        return [block.get("predicted_s"),
+                "" if block.get("lower_s") is None else block.get("lower_s"),
+                "" if block.get("upper_s") is None else block.get("upper_s"),
+                block.get("status") or ""]
+    wall_time = getattr(job, "wall_time", None)
+    return (["" if wall_time is None else wall_time]
+            + cells(getattr(job, "runtime_prediction", None))
+            + cells(getattr(job, "slot_prediction", None)))
+
+
 def save_jobs(jobs: list[Any], path: str, level: int | None = None):
     """
     Save jobs to CSV with level-specific timestamps.
@@ -314,6 +337,8 @@ def save_jobs(jobs: list[Any], path: str, level: int | None = None):
         # Calculate scheduling latency for this level
         scheduling_latency = assigned_at - submitted_at if assigned_at and submitted_at else 0
 
+        prediction_cells = _prediction_cells(job)
+
         # IMPORTANT: leader_id before reasoning_time to match header
         if leader_id is None or job.state not in [ObjectState.READY, ObjectState.RUNNING, ObjectState.COMPLETE]:
             pending_jobs.append([
@@ -330,7 +355,7 @@ def save_jobs(jobs: list[Any], path: str, level: int | None = None):
             selection_total,
             key_group,
             1 if getattr(job, "refusal_reason", None) else 0,
-            ])
+            ] + prediction_cells)
         else:
             detailed_latency.append([
                 job_id,
@@ -346,7 +371,7 @@ def save_jobs(jobs: list[Any], path: str, level: int | None = None):
                 selection_total,
                 key_group,
                 1 if getattr(job, "refusal_reason", None) else 0,
-            ])
+            ] + prediction_cells)
 
     file_name = f"{path}/all_jobs.csv" if level is None else f"{path}/level{level}_jobs.csv"
     pending_file_name = f"{path}/pending_jobs.csv" if level is None else f"{path}/pending_level{level}_jobs.csv"
@@ -356,7 +381,7 @@ def save_jobs(jobs: list[Any], path: str, level: int | None = None):
             'job_id', 'submitted_at', 'selection_started_at', 'assigned_at',
             'started_at', 'completed_at', 'exit_status', 'leader_id', 'reasoning_time', 'scheduling_latency',
             'selection_total', 'group', 'refused',
-        ])
+        ] + PREDICTION_COLUMNS)
         writer.writerows(detailed_latency)
 
     with open(pending_file_name, 'w', newline='') as f:
@@ -365,5 +390,5 @@ def save_jobs(jobs: list[Any], path: str, level: int | None = None):
             'job_id', 'submitted_at', 'selection_started_at', 'assigned_at',
             'started_at', 'completed_at', 'exit_status', 'leader_id', 'reasoning_time', 'scheduling_latency',
             'selection_total', 'group', 'refused',
-        ])
+        ] + PREDICTION_COLUMNS)
         writer.writerows(pending_jobs)

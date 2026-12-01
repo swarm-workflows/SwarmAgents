@@ -407,9 +407,24 @@ job_selection:
   #   predicted: runtime_prediction.predicted_s, written at conversion by the PegasusOracle
   #     service (pegasus_to_swarm_converter.py --predict-runtime-url); a job with no prediction
   #     falls back to wall_time, so read conversion_summary.json -> runtime_prediction.unpredicted.
-  # The simulated sleep is the trace wall_time under both. An unknown value is refused.
+  #   predicted_slot: a LEAF agent prices each (job, agent) pair by the prediction for that
+  #     agent's slot (its cores and RAM), asked of the service at run time by a background
+  #     thread and cached; selection never waits on it. Until an answer arrives, and for
+  #     coordinators, the bandit context and jobs with no transformation name, the estimate is
+  #     `predicted`. Read `slotpred_fallback_share` beside any number from it.
+  # The simulated sleep is the trace wall_time under all three. An unknown value is refused.
   # docs/RUNTIME_PREDICTION_PLAN.md
   runtime_estimate: trace
+  # Read only under `runtime_estimate: predicted_slot`; `url` is then required and an unknown
+  # key is refused. Every agent must reach the URL. The service has an unauthenticated model
+  # upload endpoint, so expose it on the internal network only.
+  # slot_prediction:
+  #   url: http://127.0.0.1:8010
+  #   cpu_speed_mhz: 2600          # Swarm records no CPU speed; one value for every slot
+  #   hostname: unknown            # only the model's five training sites carry signal
+  #   timeout_s: 5
+  #   input_size_sig_digits: 2     # cache bucket: input bytes rounded to this many digits (0 = exact)
+  #   retry_s: 30                  # a key the service failed on is asked again after this
 
 
   # Designated-bidder mode (LLM agents only). Default false = every agent bids on every job it
