@@ -39,7 +39,8 @@ if str(_SWARM_ROOT) not in sys.path:
 
 import uuid
 
-from baselines.common import configure_execution, executor_workers, load_config
+from baselines.common import (configure_execution, configure_runtime_estimate,
+                              executor_workers, load_config)
 from baselines.scheduler import SCHEDULER_MAP
 from baselines.run_baseline_remote import count_job_files, resolve_cost
 
@@ -207,6 +208,7 @@ def main(argv=None):
     config = load_config(args.config)
     runtime = config.get("runtime") or {}
     configure_execution(runtime)
+    configure_runtime_estimate(config)
     run_id = f"baseline-{args.scheduler}-{uuid.uuid4().hex[:12]}"
     os.environ["SWARM_RUN_ID"] = run_id
     total = min(args.jobs, count_job_files(jobs_dir))

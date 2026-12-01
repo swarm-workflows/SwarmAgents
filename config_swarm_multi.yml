@@ -400,6 +400,16 @@ job_selection:
   #     coordinator groups (docs/results/e0-e1-fc9eb220/README.md §9). Kept to reproduce those runs.
   # An unknown value is refused.
   cost_model: utilization
+  # Which runtime a decision sees for a job (Job.estimated_wall_time): the cost's time penalty
+  # and per-type weights, and the bandit context's runtime feature. job_type itself, which
+  # failure simulation is keyed by, is always classified from the recorded wall_time.
+  #   trace (default): the recorded wall_time — every run before 2026-12-01.
+  #   predicted: runtime_prediction.predicted_s, written at conversion by the PegasusOracle
+  #     service (pegasus_to_swarm_converter.py --predict-runtime-url); a job with no prediction
+  #     falls back to wall_time, so read conversion_summary.json -> runtime_prediction.unpredicted.
+  # The simulated sleep is the trace wall_time under both. An unknown value is refused.
+  # docs/RUNTIME_PREDICTION_PLAN.md
+  runtime_estimate: trace
 
 
   # Designated-bidder mode (LLM agents only). Default false = every agent bids on every job it

@@ -219,7 +219,11 @@ class ContextExtractor:
         ram = getattr(caps, "ram", 0) if caps else 0
         disk = getattr(caps, "disk", 0) if caps else 0
         gpu = getattr(caps, "gpu", 0) if caps else 0
-        wall_time = getattr(job, "wall_time", None) or 0.0
+        # `Job.estimated_wall_time` is the single definition of the runtime a decision
+        # sees; the getattr fallback keeps duck-typed test jobs working.
+        estimate = getattr(job, "estimated_wall_time", None)
+        wall_time = (estimate() if callable(estimate)
+                     else getattr(job, "wall_time", None)) or 0.0
         return {
             "core": self._clip01(core / self.max_core),
             "ram": self._clip01(ram / self.max_ram),

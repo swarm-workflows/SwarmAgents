@@ -52,6 +52,13 @@ def configure_execution(runtime: dict) -> None:
         max_s=float(runtime.get("wall_time_max_s", 120.0)))
 
 
+def configure_runtime_estimate(config: dict) -> str:
+    """Apply `job_selection.runtime_estimate` exactly as a SWARM agent does, so a baseline
+    prices a job by the same runtime (trace or predicted) as the SWARM cell beside it."""
+    return Job.configure_runtime_estimate(
+        (config.get("job_selection") or {}).get("runtime_estimate"))
+
+
 def executor_workers(runtime: dict) -> int:
     """Concurrent jobs per agent. Same key as SWARM; its fallback is the shipped value (10),
     not the agent's code fallback (3), because the shipped file is what every cell runs."""

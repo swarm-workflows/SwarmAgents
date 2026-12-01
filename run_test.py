@@ -297,9 +297,18 @@ def convert_pegasus_jobs(args) -> dict:
         # through this path was unordered, which only shows up as a child failing on a file
         # its parent had not written yet.
         dag_gating=getattr(args, "pegasus_dag_gating", False),
+        # Submit-time runtime prediction (docs/RUNTIME_PREDICTION_PLAN.md). Off unless a
+        # URL is given; `required` raises here, before any agent is started.
+        predict_runtime_url=getattr(args, "pegasus_predict_runtime_url", None),
+        runtime_prediction=getattr(args, "pegasus_runtime_prediction", None),
     )
     log(f"Pegasus conversion: {result['jobs_written']} jobs written, "
         f"{result['warnings_count']} warnings")
+    prediction = result.get("runtime_prediction") or {}
+    if prediction.get("mode", "off") != "off":
+        log(f"Runtime prediction ({prediction['mode']}): {prediction.get('predicted', 0)} of "
+            f"{prediction.get('jobs', 0)} jobs predicted {prediction.get('status_counts', {})}"
+            + (f"; FAILED: {prediction['error']}" if prediction.get("error") else ""))
     return result
 
 # ------------------------------
@@ -2363,6 +2372,16 @@ def parse_args() -> argparse.Namespace:
         help="Where the workflow tree lives on this fleet, so the converter can copy the "
              "executables and root inputs into the jobs directory. Either a path (anchored "
              "on the common parent of the recorded paths) or OLD=NEW to state the mapping.")
+    ap.add_argument(
+        "--pegasus-predict-runtime-url", default=None,
+        help="Base URL of the PegasusOracle runtime-prediction service. Converted jobs gain "
+             "a runtime_prediction block; price with it via job_selection.runtime_estimate: "
+             "predicted. See docs/RUNTIME_PREDICTION_PLAN.md.")
+    ap.add_argument(
+        "--pegasus-runtime-prediction", choices=["off", "best-effort", "required"],
+        default=None,
+        help="best-effort annotates what the service can predict; required refuses the run "
+             "unless every job is predicted. Default: best-effort when a URL is given.")
     ap.add_argument("--pegasus-input-type", choices=["text", "redis", "export", "json"], default="text",
                     help="Format of the Pegasus profiles source (default: text)")
     ap.add_argument("--pegasus-data-nodes", choices=["per-site", "per-file"], default="per-file",

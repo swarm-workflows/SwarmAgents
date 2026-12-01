@@ -515,6 +515,12 @@ def execution_evidence(agents: dict[str, dict]) -> dict[str, Any]:
               if isinstance(p, dict) and p.get("cost_model")}
     if models:
         extra["cost_model"] = models.pop() if len(models) == 1 else "mixed"
+    # Which runtime the agents priced with (trace wall_time or the submit-time prediction).
+    # Absent for payloads written before the key existed, which all used the trace value.
+    estimates = {str(p["runtime_estimate"]) for p in agents.values()
+                 if isinstance(p, dict) and p.get("runtime_estimate")}
+    if estimates:
+        extra["runtime_estimate"] = estimates.pop() if len(estimates) == 1 else "mixed"
     return {
         **extra,
         "jobs_executed": len(counts),

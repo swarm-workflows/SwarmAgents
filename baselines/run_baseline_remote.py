@@ -43,6 +43,7 @@ if str(_SWARM_ROOT) not in sys.path:
 import redis
 
 from baselines.common import (add_arrival_args, arrival_kwargs, configure_execution,
+                              configure_runtime_estimate,
                               cost_params, executor_workers, failure_window_s, host_of,
                               load_config,
                               stage_config, wait_for_final_reports)
@@ -401,6 +402,7 @@ def main(argv=None) -> int:
     config = load_config(args.config)
     runtime = config.get("runtime") or {}
     configure_execution(runtime)          # recorded in run_meta; the workers apply it too
+    configure_runtime_estimate(config)    # the scheduler prices; workers only execute
     cost = resolve_cost(args, config)
     total = min(args.jobs, count_job_files(jobs_dir))
     if total < args.jobs:

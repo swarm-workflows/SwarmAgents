@@ -149,6 +149,18 @@ def resolve_pbft_counter_margin(consensus_cfg: dict) -> float:
     return float(value)
 
 
+def resolve_runtime_estimate(job_cfg: dict) -> str:
+    """Resolve `job_selection.runtime_estimate` and apply it process-wide.
+
+    ``trace`` (default, and every run before 2026-12-01) prices a job by its recorded
+    `wall_time`; ``predicted`` prices it by the submit-time `runtime_prediction`, falling back
+    to `wall_time` for a job that carries none. The simulated sleep is the trace `wall_time`
+    under both. Validation lives in `Job.configure_runtime_estimate`, which refuses an unknown
+    value; see docs/RUNTIME_PREDICTION_PLAN.md.
+    """
+    return Job.configure_runtime_estimate((job_cfg or {}).get("runtime_estimate"))
+
+
 def resolve_cost_model(job_cfg: dict) -> str:
     """Resolve `job_selection.cost_model`, refusing an unknown value.
 
@@ -698,6 +710,7 @@ class ResourceAgent(Agent):
         # in one place (the module-level function) so the key cannot acquire a second default.
         self.coordinator_cost_matrix = resolve_coordinator_cost_matrix(job_cfg)
         self.cost_model = resolve_cost_model(job_cfg)
+        self.runtime_estimate = resolve_runtime_estimate(job_cfg)
         self.pbft_counter_propose = resolve_pbft_counter_propose(self.config.get("consensus", {}))
         self._refuse_unsupported_delegation_policy()
 
@@ -3219,8 +3232,9 @@ class ResourceAgent(Agent):
             round(caps.disk, 3),
             round(getattr(caps, "gpu", 0.0), 3),
             round(getattr(caps, "qubits", 0.0), 3),
-            round(job.wall_time or 0.0, 3),
-            job.job_type or "",
+            # The estimate the cost is computed from, so a cached cost cannot outlive it.
+            round(job.estimated_wall_time(), 3),
+            job.decision_job_type() or "",
             job.required_dtns(),
             quantum_sig,
             job.sub_role,
@@ -3327,8 +3341,11 @@ class ResourceAgent(Agent):
             return float('inf')
 
         # --- Dynamic tuning based on job_type ---
-        if job.job_type:
-            jt = job.job_type
+        # `decision_job_type`: the type as classified from the runtime ESTIMATE, so the
+        # weights and the time penalty see one runtime. `job.job_type` stays the trace label
+        # that failure simulation is keyed by.
+        if job.decision_job_type():
+            jt = job.decision_job_type()
 
             # Resource emphasis (scale relative to config)
             if "cpu_bound" in jt:
@@ -3418,7 +3435,7 @@ class ResourceAgent(Agent):
 
         # Effective runtime includes the quantum component estimated from the
         # backend's CLOPS: iterations * shots * depth / CLOPS
-        effective_wall_time = job.wall_time or 0.0
+        effective_wall_time = job.estimated_wall_time()
         if job.quantum is not None and backend is not None:
             effective_wall_time += job.quantum.estimated_quantum_time(backend.clops)
 
@@ -3942,6 +3959,9 @@ class ResourceAgent(Agent):
             # `job_selection.cost_model` this agent priced with. Absent from payloads written
             # before 2026-10-16, which all priced with `capacity`.
             "cost_model": self.cost_model,
+            # `job_selection.runtime_estimate` this agent priced with. Absent from payloads
+            # written before 2026-12-01, which all priced with the trace `wall_time`.
+            "runtime_estimate": getattr(self, "runtime_estimate", "trace"),
             "inbound_fetch_deferred": int(getattr(self, "inbound_fetch_deferred", 0)),
             "fd_refreshed_stale_view": int(getattr(self, "fd_refreshed_stale_view", 0)),
             "fd_skipped_stale_view": int(getattr(self, "fd_skipped_stale_view", 0)),

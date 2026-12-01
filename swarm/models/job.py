@@ -22,6 +22,7 @@
 #
 # Author: Komal Thareja(kthare10@renci.org)
 import logging
+import math
 import time
 import traceback
 from typing import Any, List, Optional, Dict
@@ -101,6 +102,11 @@ class Job(Object):
         self._started_at: Dict[int, float] = {}
         self._completed_at: Dict[int, float] = {}
         self._wall_time: Optional[float] = None
+        # Submit-time runtime prediction (None = none was made). A separate field from
+        # `_wall_time` on purpose: `_wall_time` is what a simulated job sleeps for, so a
+        # prediction written there would be executed rather than tested. See
+        # swarm/prediction/client.py and `estimated_wall_time`.
+        self._runtime_prediction: Optional[dict] = None
         self._reasoning_time: Optional[float] = None
         self._delegation_failed = False
         self._delegation_failed_count: int = 0
@@ -366,6 +372,76 @@ class Job(Object):
     def wall_time(self, wall_time: Optional[float]):
         with self.lock:
             self._wall_time = wall_time if wall_time is None else float(wall_time)
+
+    @property
+    def runtime_prediction(self) -> Optional[dict]:
+        with self.lock:
+            return self._runtime_prediction
+
+    @runtime_prediction.setter
+    def runtime_prediction(self, prediction: Optional[dict]):
+        with self.lock:
+            self._runtime_prediction = prediction if isinstance(prediction, dict) else None
+
+    @staticmethod
+    def _usable_prediction(prediction: Optional[dict]) -> Optional[float]:
+        """`predicted_s` from a prediction block when it is a finite, non-negative number."""
+        if not isinstance(prediction, dict):
+            return None
+        try:
+            value = float(prediction.get("predicted_s"))
+        except (TypeError, ValueError):
+            return None
+        return value if math.isfinite(value) and value >= 0 else None
+
+    @property
+    def predicted_wall_time(self) -> Optional[float]:
+        """The predicted runtime in seconds, or None when the job carries no usable one."""
+        with self.lock:
+            return self._usable_prediction(self._runtime_prediction)
+
+    # ---------- Runtime estimate ----------
+    # Which runtime a scheduling DECISION sees, process-wide, set once at startup from
+    # `job_selection.runtime_estimate`. Class state for the same reason the execution
+    # simulation is: a Job is rebuilt from Redis on every read and has no route to the config.
+    #   trace     — the recorded `wall_time` (every run before 2026-12-01)
+    #   predicted — `runtime_prediction.predicted_s`, falling back to `wall_time` for a job
+    #               that carries no prediction
+    # It never changes how long a simulated job sleeps; that stays the trace `wall_time`.
+    RUNTIME_ESTIMATES = ("trace", "predicted")
+    _RUNTIME_ESTIMATE: str = "trace"
+
+    @classmethod
+    def configure_runtime_estimate(cls, source: Optional[str] = "trace") -> str:
+        """Set the process-wide runtime-estimate source, refusing an unknown value.
+
+        Refused rather than defaulted: the two sources price jobs differently, so a typo
+        would mislabel a whole run.
+        """
+        source = "trace" if source is None else str(source).lower()
+        if source not in cls.RUNTIME_ESTIMATES:
+            raise ValueError(
+                f"job_selection.runtime_estimate {source!r} is not one of "
+                f"{' or '.join(repr(s) for s in cls.RUNTIME_ESTIMATES)}")
+        cls._RUNTIME_ESTIMATE = source
+        return source
+
+    def _estimated_wall_time_unlocked(self) -> float:
+        if self._RUNTIME_ESTIMATE == "predicted":
+            predicted = self._usable_prediction(self._runtime_prediction)
+            if predicted is not None:
+                return predicted
+        return self._wall_time or 0.0
+
+    def estimated_wall_time(self) -> float:
+        """The runtime, in seconds, that cost and delegation decisions use for this job.
+
+        The single definition: anything that prices or classifies a job by how long it runs
+        reads this, never `wall_time` directly, so the estimate source cannot differ between
+        two terms of one decision.
+        """
+        with self.lock:
+            return self._estimated_wall_time_unlocked()
 
     @property
     def submitted_at(self) -> float:
@@ -880,6 +956,7 @@ class Job(Object):
             snap_capacities = self._capacities
             snap_cap_alloc = self._capacity_allocations
             snap_wall_time = self._wall_time
+            snap_prediction = dict(self._runtime_prediction) if self._runtime_prediction else None
             snap_data_in = list(self.data_in)
             snap_data_out = list(self.data_out)
             snap_state = self._state
@@ -920,6 +997,7 @@ class Job(Object):
                 snap_cap_alloc.to_dict() if snap_cap_alloc else None
             ),
             "wall_time": snap_wall_time,
+            "runtime_prediction": snap_prediction,
             "data_in": [dn.to_dict() for dn in snap_data_in],
             "data_out": [dn.to_dict() for dn in snap_data_out],
             "state": snap_state.value,
@@ -973,6 +1051,9 @@ class Job(Object):
             else None
         )
         parsed_wall_time = job_data.get("wall_time")
+        parsed_prediction = job_data.get("runtime_prediction")
+        if not isinstance(parsed_prediction, dict) or not parsed_prediction:
+            parsed_prediction = None
         parsed_data_in = [DataNode.from_dict(d) for d in (job_data.get("data_in") or [])]
         parsed_data_out = [DataNode.from_dict(d) for d in (job_data.get("data_out") or [])]
         parsed_state = ObjectState(job_data["state"]) if job_data.get("state") else ObjectState.PENDING
@@ -1059,6 +1140,7 @@ class Job(Object):
             self._capacities = parsed_capacities
             self._capacity_allocations = parsed_cap_alloc
             self._wall_time = float(parsed_wall_time) if parsed_wall_time is not None else None
+            self._runtime_prediction = parsed_prediction
             self.data_in = parsed_data_in
             self.data_out = parsed_data_out
             self._state = parsed_state
@@ -1097,7 +1179,29 @@ class Job(Object):
         """
         Classify job_type by dominant resource, nominal wall-time bucket,
         and data I/O intensity.
+
+        Always from the recorded `wall_time`, whatever `job_selection.runtime_estimate`
+        says: `job_type` is the job's identity. The failure simulation, the injected failure
+        profile and the per-type failure statistics are keyed by it, so a label that moved
+        with the estimate source would change which jobs fail. A decision that needs the
+        type as the scheduler believes it reads `decision_job_type()`.
         """
+        with self.lock:
+            self.job_type = self._classify(self._wall_time or 0)
+            return self.job_type
+
+    def decision_job_type(self) -> Optional[str]:
+        """The job type as classified from `estimated_wall_time`, for pricing.
+
+        Equal to `job_type` under `runtime_estimate: trace`. Never stored, so it cannot
+        reach anything keyed by `job_type`.
+        """
+        with self.lock:
+            if self._RUNTIME_ESTIMATE == "trace":
+                return self._job_type
+            return self._classify(self._estimated_wall_time_unlocked())
+
+    def _classify(self, wt: float) -> str:
         with self.lock:
             cap = self._capacities
             core = getattr(cap, "core", 0) if cap else 0
@@ -1118,7 +1222,6 @@ class Job(Object):
             if self._quantum is not None:
                 resource_class = "hybrid" if self._quantum.hybrid else "quantum"
 
-            wt = self._wall_time or 0
             if wt <= 5:
                 time_class = "short"
             elif wt <= 20:
@@ -1129,6 +1232,5 @@ class Job(Object):
             required_dtns = (self.data_in or []) + (self.data_out or [])
             io_class = "dtn_heavy" if len(required_dtns) > 1 else "dtn_light"
 
-            self.job_type = f"{resource_class}_{time_class}_{io_class}"
-            return self.job_type
+            return f"{resource_class}_{time_class}_{io_class}"
 

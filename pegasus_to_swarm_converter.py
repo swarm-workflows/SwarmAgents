@@ -324,6 +324,10 @@ def map_profile(profile: dict, job_number: int,
         # reads it yet — Job.from_dict ignores unknown keys — but every name collision below
         # is only decidable with it, and a per-workflow working directory would key on it.
         "workflow": run_name,
+        # The logical transformation, for every job and not only those with an execution
+        # block: it is the runtime predictor's main feature (swarm/prediction/client.py).
+        # Empty for a profile written before the extractor recorded it.
+        "transformation": profile.get("transformation_db") or "",
         "wall_time": round(wall_time, 4),
         "capacities": capacities,
         "data_in": data_in if data_in else [],
@@ -448,6 +452,88 @@ def _map_execution(profile: dict) -> Optional[dict]:
             "image_site": container.get("image_site") or "",
         }
     return execution
+
+
+# ---------------------------------------------------------------------------
+# Runtime prediction
+# ---------------------------------------------------------------------------
+
+def apply_runtime_predictions(mapped, url: Optional[str], mode: Optional[str] = None,
+                              slot=None, timeout_s: float = 30.0) -> dict:
+    """Annotate the mapped jobs with `runtime_prediction` from the PegasusOracle service.
+
+    Returns the section written to conversion_summary.json. `wall_time` is left alone: it
+    is the recorded duration a simulated job sleeps for, and the prediction is what gets
+    compared against it. `required` raises (and so aborts the conversion before anything
+    is written) when the service is unusable or a job ends up with no prediction.
+    """
+    if not url and mode in (None, "off"):
+        # Not asked for. Answered without importing `swarm`, which does not exist on a
+        # submit host that only converts.
+        return {"mode": "off"}
+    from swarm.prediction.client import predict_jobs, resolve_mode
+
+    mode = resolve_mode(mode, url)
+    result = predict_jobs([j for _i, j, _p, _w in mapped], url, mode=mode, slot=slot,
+                          profiles=[p for _i, _j, p, _w in mapped], timeout_s=timeout_s)
+    if mode == "off":
+        return result
+    if result["error"]:
+        print(f"  WARNING:     runtime prediction failed ({result['error']}); no job carries "
+              f"a prediction. Use --runtime-prediction required to refuse instead.")
+    else:
+        print(f"  Predicted:   {result['predicted']} of {result['jobs']} job runtime(s) "
+              f"{result['status_counts']}")
+        if result["unpredicted"]:
+            print(f"  WARNING:     {len(result['unpredicted'])} job(s) have no runtime "
+                  f"prediction; under job_selection.runtime_estimate: predicted they are "
+                  f"priced by their trace wall_time. Listed in conversion_summary.json -> "
+                  f"runtime_prediction.unpredicted.")
+    return result
+
+
+def reference_slot_from_args(args):
+    """The `--predict-slot-*` flags as a ReferenceSlot."""
+    from swarm.prediction.client import ReferenceSlot
+
+    return ReferenceSlot(
+        hostname=getattr(args, "predict_slot_hostname", None) or "unknown",
+        cpu_count=getattr(args, "predict_slot_cores", None),
+        cpu_speed_mhz=getattr(args, "predict_slot_cpu_speed_mhz", None) or 2600.0,
+        ram_gb=getattr(args, "predict_slot_ram_gb", None),
+    )
+
+
+def add_runtime_prediction_args(parser: argparse.ArgumentParser) -> None:
+    """The prediction flags, shared with predict_runtimes.py."""
+    parser.add_argument(
+        "--runtime-prediction", choices=["off", "best-effort", "required"], default=None,
+        help="Whether to ask the PegasusOracle service for each job's runtime. best-effort "
+             "annotates what it can and reports the rest; required refuses unless every "
+             "job is predicted. Default: best-effort when a URL is given, else off."
+    )
+    parser.add_argument(
+        "--predict-slot-cores", type=int, default=None,
+        help="Cores of the reference slot the prediction assumes. Default: each job's own "
+             "request."
+    )
+    parser.add_argument(
+        "--predict-slot-ram-gb", type=float, default=None,
+        help="RAM (GB) of the reference slot. Default: each job's own request."
+    )
+    parser.add_argument(
+        "--predict-slot-cpu-speed-mhz", type=float, default=2600.0,
+        help="CPU speed (MHz) of the reference slot. Default: 2600."
+    )
+    parser.add_argument(
+        "--predict-slot-hostname", type=str, default="unknown",
+        help="Hostname of the reference slot; only the model's training sites carry "
+             "signal. Default: unknown."
+    )
+    parser.add_argument(
+        "--predict-timeout-s", type=float, default=30.0,
+        help="Timeout for each call to the prediction service. Default: 30."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -867,6 +953,10 @@ def convert_pegasus_profiles(
     bundle: bool = True,
     bundle_source_root: Optional[str] = None,
     bundle_images: bool = False,
+    predict_runtime_url: Optional[str] = None,
+    runtime_prediction: Optional[str] = None,
+    prediction_slot=None,
+    prediction_timeout_s: float = 30.0,
 ) -> dict:
     """Convert Pegasus profiles to SwarmAgents job JSON files.
 
@@ -944,6 +1034,9 @@ def convert_pegasus_profiles(
         )
         mapped.append((i, job, profile, warnings))
     refuse_duplicate_job_ids(mapped)
+    prediction_summary = apply_runtime_predictions(
+        mapped, predict_runtime_url, runtime_prediction, slot=prediction_slot,
+        timeout_s=prediction_timeout_s)
 
     dag_edges, dag_roots = (apply_dag_gating([j for _, j, _, _ in mapped])
                             if dag_gating else (0, []))
@@ -1061,6 +1154,7 @@ def convert_pegasus_profiles(
             "cross_workflow_edges": foreign_edges,
             "execution_jobs": execution_jobs,
         },
+        "runtime_prediction": prediction_summary,
         "warnings_count": warnings_count,
         "warnings": all_warnings,
     }
@@ -1090,6 +1184,7 @@ def convert_pegasus_profiles(
         "baseline_path": baseline_path,
         "summary_path": summary_path,
         "warnings_count": warnings_count,
+        "runtime_prediction": prediction_summary,
     }
 
 
@@ -1621,6 +1716,17 @@ def convert(args: argparse.Namespace):
         )
         mapped.append((i, job, profile, warnings))
     refuse_duplicate_job_ids(mapped)
+    prediction_summary = {"mode": "off"}
+    if args.predict_runtime_url or args.runtime_prediction not in (None, "off"):
+        from swarm.prediction.client import RuntimePredictionError
+        try:
+            prediction_summary = apply_runtime_predictions(
+                mapped, args.predict_runtime_url, args.runtime_prediction,
+                slot=reference_slot_from_args(args), timeout_s=args.predict_timeout_s)
+        except (RuntimePredictionError, ValueError) as exc:
+            # Before anything is written, so the previous output is untouched.
+            print(f"REFUSED: {exc}")
+            sys.exit(2)
 
     dag_edges, dag_roots = (apply_dag_gating([j for _, j, _, _ in mapped])
                             if args.dag_gating else (0, []))
@@ -1749,6 +1855,7 @@ def convert(args: argparse.Namespace):
             "cross_workflow_edges": foreign_edges,
             "execution_jobs": execution_jobs,
         },
+        "runtime_prediction": prediction_summary,
         "warnings_count": sum(len(w["warnings"]) for w in all_warnings),
         "warnings": all_warnings,
     }
@@ -1911,6 +2018,13 @@ def parse_args() -> argparse.Namespace:
         choices=["mesh", "ring", "star"],
         help="Topology for generated agent configs. Default: mesh."
     )
+    parser.add_argument(
+        "--predict-runtime-url", type=str, default=None,
+        help="Base URL of the PegasusOracle runtime-prediction service (api.py), e.g. "
+             "http://127.0.0.1:8010. Each job record gains a runtime_prediction block; "
+             "wall_time is not changed. See docs/RUNTIME_PREDICTION_PLAN.md."
+    )
+    add_runtime_prediction_args(parser)
     return parser.parse_args()
 
 

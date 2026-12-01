@@ -205,7 +205,7 @@ class BaselineScheduler(ABC):
         conn_penalty_factor = self.connectivity_penalty_factor
 
         # Dynamic tuning based on job type
-        job_type = job.job_type or ""
+        job_type = job.decision_job_type() or ""   # same rule as ResourceAgent
 
         if "cpu_bound" in job_type:
             cpu_weight *= 1.5
@@ -267,7 +267,7 @@ class BaselineScheduler(ABC):
         bottleneck_penalty = max(core_ratio, ram_ratio, disk_ratio, gpu_ratio) ** 2
 
         # Time penalty
-        wall_time = job.wall_time or 0.0
+        wall_time = job.estimated_wall_time()
         if wall_time > long_job_threshold:
             time_penalty = 1.5 + (wall_time - long_job_threshold) / long_job_threshold
         else:

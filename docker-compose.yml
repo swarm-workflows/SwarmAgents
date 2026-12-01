@@ -21,3 +21,22 @@ services:
     volumes:
       - ./redis-data:/data
     command: redis-server --appendonly yes
+  # PegasusOracle runtime-prediction service (docs/RUNTIME_PREDICTION_PLAN.md). Only the
+  # inference API is built; the model is NOT in that repository: copy
+  # pegasus_oracle_model.pkl from the Pegasus models directory into ./predictor-models/.
+  # Published on loopback only: POST /model/upload unpickles whatever it is sent, with no
+  # authentication, so this port must never be reachable from outside the host.
+  runtime-predictor:
+    build:
+      context: https://github.com/pegasus-isi/Jobs-Runtime-Prediction.git
+      dockerfile: Dockerfile.api
+    image: pegasus-api:latest
+    container_name: runtime-predictor
+    ports:
+      - "127.0.0.1:8010:8000"
+    volumes:
+      - ./predictor-models:/app/models:ro
+    environment:
+      MODEL_PATH: /app/models/pegasus_oracle_model.pkl
+      MODEL_DIR: /app/models
+    restart: unless-stopped

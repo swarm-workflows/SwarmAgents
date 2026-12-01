@@ -198,3 +198,6 @@ docs/.plan-backups/
 
 # Local reviews of the local-only plans
 docs/*.review-*.md
+
+# Runtime-prediction model files (docker-compose runtime-predictor)
+predictor-models/
