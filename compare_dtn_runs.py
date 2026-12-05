@@ -125,8 +125,9 @@ def main():
 
     # Selection Time - Level 0
     ax = axes[1, 0]
-    data_plot = [combined['hier110-no-dtn']['level0']['selection_time'],
-                 combined['hier110-dtn']['level0']['selection_time']]
+    # dropna: matplotlib draws no box for a series holding a NaN (an unstamped selection)
+    data_plot = [combined['hier110-no-dtn']['level0']['selection_time'].dropna(),
+                 combined['hier110-dtn']['level0']['selection_time'].dropna()]
     bp = ax.boxplot(data_plot, labels=['No-DTN', 'DTN'], patch_artist=True, showfliers=False)
     for patch, color in zip(bp['boxes'], ['lightcoral', 'lightblue']):
         patch.set_facecolor(color)
@@ -136,8 +137,9 @@ def main():
 
     # Selection Time - Level 1
     ax = axes[1, 1]
-    data_plot = [combined['hier110-no-dtn']['level1']['selection_time'],
-                 combined['hier110-dtn']['level1']['selection_time']]
+    # dropna: matplotlib draws no box for a series holding a NaN (an unstamped selection)
+    data_plot = [combined['hier110-no-dtn']['level1']['selection_time'].dropna(),
+                 combined['hier110-dtn']['level1']['selection_time'].dropna()]
     bp = ax.boxplot(data_plot, labels=['No-DTN', 'DTN'], patch_artist=True, showfliers=False)
     for patch, color in zip(bp['boxes'], ['lightcoral', 'lightblue']):
         patch.set_facecolor(color)

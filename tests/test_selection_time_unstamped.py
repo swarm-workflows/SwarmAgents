@@ -59,3 +59,17 @@ def test_coparent_extractor_keeps_the_job_but_not_its_selection(tmp_path):
     m = extract_metrics(str(path))
     assert m["completed"] == 2
     assert m["mean_sel"] == 1.0
+
+
+def test_boxplot_input_must_be_nan_free():
+    """matplotlib draws no box for a series holding a NaN, so consumers drop them first."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    s = selection_time(_frame())
+    fig, ax = plt.subplots()
+    bp = ax.boxplot([s.dropna()], showfliers=False)
+    assert all(math.isfinite(y) for y in bp["medians"][0].get_ydata())
+    plt.close(fig)
+    src = open("compare_dtn_runs.py").read()
+    assert src.count("['selection_time'].dropna()") == 4
