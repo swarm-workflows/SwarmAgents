@@ -851,6 +851,14 @@ class ResourceAgent(Agent):
         return float(self.runtime_config.get("shutdown_drain_timeout_s", 20.0))
 
     @property
+    def job_retries(self) -> int:
+        """`runtime.job_retries`: extra attempts for a job that fails here (default 0)."""
+        try:
+            return max(0, int((self.runtime_config or {}).get("job_retries", 0) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    @property
     def delegation_batch_write(self) -> bool:
         """`runtime.delegation_batch_write` (default true): write a delegation's tier record
         and child copies in one atomic round trip (`Repository.save_batch`). False is the
@@ -1900,6 +1908,9 @@ class ResourceAgent(Agent):
         now_mono = time.monotonic()
         jobs_to_reassign = []
         jobs_processed = []
+        # job_id -> (first attempt's exit status, attempts) for completed copies: with
+        # `runtime.job_retries` the final status can hide a failure the bandit must hear about.
+        first_outcome = {}
         mab_active = self.mab_enabled and self.mab_manager is not None
         active_groups = set(self._get_active_child_groups())
 
@@ -1986,6 +1997,10 @@ class ResourceAgent(Agent):
                     f"Delegated job {job_id} {copies[completed_group]} at child group "
                     f"{completed_group}, exit_status={job_exit_status}")
                 jobs_processed.append((job_id, job_exit_status))
+                fes = (job_data or {}).get('first_exit_status')
+                first_outcome[job_id] = (
+                    int(fes) if fes is not None and job_exit_status == 0 else job_exit_status,
+                    int((job_data or {}).get('attempts', 1) or 1))
             elif in_progress:
                 # Picked up by a child, not finished. Since P0-9 the child persists RUNNING for
                 # the job's whole execution, so this can legitimately outlast
@@ -2030,7 +2045,7 @@ class ResourceAgent(Agent):
             # completion was observed (works for any top_k)
             if (mab_active and job_complete and completed_group is not None
                     and not delegation_info.get('bandit_closed')):
-                success = (job_exit_status == 0)
+                success = (first_outcome.get(job_id, (job_exit_status,))[0] == 0)
                 latency_s = time_since_delegation if delegated_at else None
                 reward = self.mab_manager.report_outcome(
                     completed_group, job_id, success, latency_s=latency_s)
@@ -2060,6 +2075,9 @@ class ResourceAgent(Agent):
                 if parent_job_data:
                     parent_job_data['state'] = ObjectState.COMPLETE.value
                     parent_job_data['exit_status'] = int(exit_status)
+                    if job_id in first_outcome:
+                        parent_job_data['first_exit_status'], parent_job_data['attempts'] = \
+                            first_outcome[job_id]
                     self.repository.save(
                         obj=parent_job_data,
                         key_prefix=Repository.KEY_JOB,
@@ -4742,15 +4760,38 @@ class ResourceAgent(Agent):
         not a job failure and must not be recorded as one.
         """
         job_id = job.job_id
+        # A Job rebuilt from Redis has the default `Job` logger, which is not the agent's
+        # and is not wired to the agent's log file — so everything Job.execute() reports,
+        # including a real-execution REFUSAL and its reason, went nowhere visible. The
+        # job ran, failed, and the log said only that it failed. Hand it the agent's
+        # logger so its own account of what happened lands with the rest of the run.
+        job.logger = self.logger
+        self.logger.info(f"[EXECUTE] Starting job {job_id} on agent {self.agent_id}")
+        # Once per job, not per attempt: a retry here is not a second execution of a decision.
+        self.metrics.executed_jobs.append(job_id)
+        # `runtime.job_retries` (default 0): re-run a failed job here, up to N more times, as a
+        # workflow system's job retry would. The first attempt's outcome is kept apart
+        # (`first_exit_status`) so a coordinator's bandit learns from the same signal with or
+        # without retries; the retries show up as time and capacity spent on the group.
+        attempts, first_exit_status = 0, None
+        while True:
+            attempts += 1
+            self._execute_once(job)
+            if first_exit_status is None:
+                first_exit_status = int(job.exit_status or 0)
+            if job.exit_status == 0 or job.refusal_reason or attempts > self.job_retries:
+                break
+            self.job_retries_done = getattr(self, "job_retries_done", 0) + 1
+            self.logger.info(f"[RETRY] Job {job_id} failed (exit={job.exit_status}) on agent "
+                             f"{self.agent_id}; attempt {attempts + 1} of {self.job_retries + 1}")
+        job.attempts = attempts
+        job.first_exit_status = first_exit_status
+        self._after_execution(job)
+
+    def _execute_once(self, job: Job) -> None:
+        """One attempt: run the job and apply the simulated failure, if any."""
+        job_id = job.job_id
         try:
-            # A Job rebuilt from Redis has the default `Job` logger, which is not the agent's
-            # and is not wired to the agent's log file — so everything Job.execute() reports,
-            # including a real-execution REFUSAL and its reason, went nowhere visible. The
-            # job ran, failed, and the log said only that it failed. Hand it the agent's
-            # logger so its own account of what happened lands with the rest of the run.
-            job.logger = self.logger
-            self.logger.info(f"[EXECUTE] Starting job {job_id} on agent {self.agent_id}")
-            self.metrics.executed_jobs.append(job_id)
             if job.sub_role == "quantum":
                 # Split hybrid: produce snapshot batches into the measurement layer
                 job.execute_producer(self.measurement_layer, site=self.site)
@@ -4783,6 +4824,9 @@ class ResourceAgent(Agent):
             job.exit_status = 1
             job.state = ObjectState.COMPLETE
 
+    def _after_execution(self, job: Job) -> None:
+        """Record the outcome of an executed job (every attempt done)."""
+        job_id = job.job_id
         # A refused job never started a process: it is not an execution, and counting it
         # would make every retried refusal read as a double execution in `jobs_executed_twice`.
         if job.refusal_reason:

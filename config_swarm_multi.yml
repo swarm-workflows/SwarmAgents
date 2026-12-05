@@ -57,6 +57,7 @@ runtime:
   reselection_timeout_s: 300          # also the code default when the key is absent (was 60 until 2026-10-06)
   decided_unpersisted_grace_s: 60     # PBFT: a job decided here but still PENDING this long is re-elected; 0 disables
   delegation_batch_write: true        # one atomic round trip per delegation (tier record + child copies); false = per-record saves as at the evaluation freeze
+  job_retries: 0                      # extra attempts for a job that fails at its executing agent (a workflow system's retry); the bandit still learns from the first attempt
   fanout_workers: 64                  # send pool for broadcasts and fire-and-forget sends
   fanout_queue: 2048                  # sends queued before one is DROPPED (PBFT never retransmits)
   results_dir: swarm-multi

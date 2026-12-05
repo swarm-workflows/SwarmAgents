@@ -57,6 +57,10 @@ class Job(Object):
         # Classification + status
         self._job_type: Optional[str] = None
         self._exit_status: int = 0
+        # Attempts at the executing agent (`runtime.job_retries`) and the first one's exit
+        # status: the bandit learns from the first attempt, so retries do not hide a failure.
+        self.attempts: int = 1
+        self.first_exit_status: Optional[int] = None
         self._should_fail: bool = False  # Pre-determined failure flag from job generator
 
         # Quantum component (None = purely classical job). When present,
@@ -924,6 +928,8 @@ class Job(Object):
             "data_out": [dn.to_dict() for dn in snap_data_out],
             "state": snap_state.value,
             "exit_status": snap_exit_status,
+            "attempts": self.attempts,
+            "first_exit_status": self.first_exit_status,
             "should_fail": snap_should_fail,
             "transfer_in_time": snap_transfer_in,
             "transfer_out_time": snap_transfer_out,
@@ -1063,6 +1069,9 @@ class Job(Object):
             self.data_out = parsed_data_out
             self._state = parsed_state
             self._exit_status = parsed_exit_status
+            self.attempts = int(job_data.get("attempts", 1) or 1)
+            fes = job_data.get("first_exit_status")
+            self.first_exit_status = int(fes) if fes is not None else None
             self._should_fail = parsed_should_fail
             self.transfer_in_time = parsed_transfer_in
             self.transfer_out_time = parsed_transfer_out
