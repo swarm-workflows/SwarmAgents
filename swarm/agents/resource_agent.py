@@ -4773,12 +4773,17 @@ class ResourceAgent(Agent):
         # workflow system's job retry would. The first attempt's outcome is kept apart
         # (`first_exit_status`) so a coordinator's bandit learns from the same signal with or
         # without retries; the retries show up as time and capacity spent on the group.
-        attempts, first_exit_status = 0, None
+        attempts, first_exit_status, first_start = 0, None, None
         while True:
             attempts += 1
             self._execute_once(job)
             if first_exit_status is None:
                 first_exit_status = int(job.exit_status or 0)
+                first_start = job.started_at_dict.get(job.level)
+            elif first_start is not None:
+                # Each attempt re-stamps the start; keep the first, so execution time spans
+                # every attempt and none of them reads as time spent waiting to start.
+                job.mark_started(ts=first_start)
             if job.exit_status == 0 or job.refusal_reason or attempts > self.job_retries:
                 break
             self.job_retries_done = getattr(self, "job_retries_done", 0) + 1

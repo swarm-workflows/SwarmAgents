@@ -115,3 +115,23 @@ def test_the_bandit_hears_the_first_attempt_not_the_retried_success():
     # an old record without the field: the final status, as before
     assert _coordinator_outcome({"state": ObjectState.COMPLETE.value, "exit_status": 0}) is True
     assert _coordinator_outcome({"state": ObjectState.COMPLETE.value, "exit_status": 1}) is False
+
+
+def test_retries_keep_the_first_start_and_the_last_completion():
+    """Execution time spans every attempt; a retry is not time spent waiting to start."""
+    import itertools
+    a = _agent(2)
+    j = Job()
+    j.job_id = "j1"
+    clock = itertools.count(100)
+    outcomes = iter([1, 1, 0])
+
+    def run():
+        j.mark_started(ts=float(next(clock)))
+        j.exit_status = next(outcomes)
+        j.mark_completed(ts=float(next(clock)))
+    j.execute = run
+    a.execute_job(j)
+    assert j.attempts == 3
+    assert j.started_at_dict[j.level] == 100.0       # first attempt's start
+    assert j.completed_at == 105.0                   # last attempt's end
