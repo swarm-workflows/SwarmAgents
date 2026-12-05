@@ -89,6 +89,10 @@ METRICS = [  # (column, label, decimals) for cells.csv / tables.md
     ("jobs_restarted", "jobs restarted", 0),
     ("msgs_dropped", "sends dropped", 0),
     ("regret_mean", "regret (mean)", 3),
+    # RQ3's allocation quality: an injected failure marks a job failed after it ran (no retry), so a
+    # better delegation shows as fewer failed jobs, not as lower latency
+    ("exit_failures", "failed jobs", 0),
+    ("routing_accuracy", "routing accuracy", 2),
     ("regret_scored_share", "regret scored share", 2),
     ("ctx_err_mean", "context error (mean)", 2),
     ("fairness_jain", "Jain (agents)", 3),
