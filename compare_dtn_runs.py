@@ -9,11 +9,13 @@ import seaborn as sns
 from pathlib import Path
 import numpy as np
 
+from plotting.data import selection_time
+
 def load_completed_jobs(csv_path):
     """Load and filter for completed jobs only."""
     df = pd.read_csv(csv_path)
     completed = df[df['exit_status'] == 0].copy()
-    completed['selection_time'] = completed['assigned_at'] - completed['selection_started_at']
+    completed['selection_time'] = selection_time(completed)
     return completed
 
 def main():

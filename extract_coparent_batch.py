@@ -12,6 +12,7 @@ def extract_metrics(csv_path):
     sched_lats = []
     total_rows = 0
     pending_rows = 0
+    completed_rows = 0
     with open(csv_path) as f:
         reader = csv.DictReader(f)
         for row in reader:
@@ -23,17 +24,21 @@ def extract_metrics(csv_path):
                 if completed == 0 or assigned == 0:
                     pending_rows += 1
                     continue
-                sel = assigned - sel_start
                 sched = float(row["scheduling_latency"]) if row.get("scheduling_latency") else assigned - float(row["submitted_at"])
-                if sel < 0 or sched < 0:
+                if sched < 0:
                     continue
-                sel_times.append(sel)
+                completed_rows += 1
                 sched_lats.append(sched)
+                # sel_start 0: no selection ran at this tier (a Snow-adopted claim), not a
+                # selection that took the whole epoch -- the job counts, its selection time doesn't.
+                sel = assigned - sel_start
+                if sel_start > 0 and sel >= 0:
+                    sel_times.append(sel)
             except (ValueError, KeyError):
                 continue
     return {
         "total": total_rows,
-        "completed": len(sel_times),
+        "completed": completed_rows,
         "pending": pending_rows,
         "mean_sel": np.mean(sel_times) if sel_times else 0,
         "std_sel": np.std(sel_times) if sel_times else 0,

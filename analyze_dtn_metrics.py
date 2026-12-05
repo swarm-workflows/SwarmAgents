@@ -8,6 +8,8 @@ import numpy as np
 from pathlib import Path
 import json
 
+from plotting.data import selection_time
+
 def analyze_csv(csv_path):
     """Analyze a single CSV file for completed jobs metrics."""
     df = pd.read_csv(csv_path)
@@ -17,7 +19,7 @@ def analyze_csv(csv_path):
     failed = df[df['exit_status'] != 0]
 
     # Compute selection_time = assigned_at - selection_started_at
-    completed['selection_time'] = completed['assigned_at'] - completed['selection_started_at']
+    completed['selection_time'] = selection_time(completed)
 
     metrics = {
         'count_completed': len(completed),

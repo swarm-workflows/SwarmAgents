@@ -16,6 +16,7 @@ import argparse
 from scipy import stats
 import warnings
 
+from plotting.data import selection_time
 from plotting.stats import safe_mean, safe_median, safe_quantile, safe_sum, calculate_entropy
 from plotting.stats import boxplot as _boxplot
 
@@ -108,7 +109,7 @@ class MultiRunAnalyzer:
                 run_data['latency'] = df_jobs[['job_id', 'leader_id', 'scheduling_latency', 'reasoning_time']].copy()
 
             # Calculate derived metrics
-            df_jobs['selection_time'] = df_jobs['assigned_at'] - df_jobs['selection_started_at']
+            df_jobs['selection_time'] = selection_time(df_jobs)
 
             # FIX: Handle missing started_at timestamps
             # Use assigned_at as a proxy for started_at when it's 0

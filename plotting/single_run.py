@@ -23,6 +23,7 @@ from plotting.data import (
     save_metrics,
     save_agents,
     save_jobs,
+    selection_time,
 )
 from plotting.stats import boxplot as _boxplot
 
@@ -2060,14 +2061,17 @@ def plot_latency_comparison_by_hierarchy_level(output_dir: str):
 
     # Compute selection_latency as assigned_at - selection_started_at
     if not df_level0.empty:
-        df_level0 = df_level0[df_level0['assigned_at'].notna() & df_level0['selection_started_at'].notna()].copy()
-        df_level0['selection_latency'] = df_level0['assigned_at'] - df_level0['selection_started_at']
+        df_level0 = df_level0.copy()
+        df_level0['selection_latency'] = selection_time(df_level0)
+        df_level0 = df_level0[df_level0['selection_latency'].notna()]
     if not df_level1.empty:
-        df_level1 = df_level1[df_level1['assigned_at'].notna() & df_level1['selection_started_at'].notna()].copy()
-        df_level1['selection_latency'] = df_level1['assigned_at'] - df_level1['selection_started_at']
+        df_level1 = df_level1.copy()
+        df_level1['selection_latency'] = selection_time(df_level1)
+        df_level1 = df_level1[df_level1['selection_latency'].notna()]
     if not df_level2.empty:
-        df_level2 = df_level2[df_level2['assigned_at'].notna() & df_level2['selection_started_at'].notna()].copy()
-        df_level2['selection_latency'] = df_level2['assigned_at'] - df_level2['selection_started_at']
+        df_level2 = df_level2.copy()
+        df_level2['selection_latency'] = selection_time(df_level2)
+        df_level2 = df_level2[df_level2['selection_latency'].notna()]
 
     if df_level0.empty and df_level1.empty and df_level2.empty:
         print("No valid latency data for hierarchy level comparison")

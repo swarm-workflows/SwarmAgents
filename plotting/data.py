@@ -130,6 +130,22 @@ def load_metrics_from_file(path: str) -> dict[int, dict]:
         return {}
 
 
+def selection_time(df: pd.DataFrame) -> pd.Series:
+    """`assigned_at - selection_started_at`, NaN where either stamp is missing or 0.
+
+    The job exports write 0 for a stamp a tier never set, and a Snow agent that wins a job by
+    an unannounced claim (`[SNOW_ADOPT]` in `_adopt_unannounced_claims`) goes PENDING -> READY
+    without ever proposing it, so it has an `assigned_at` but no `selection_started_at` at that
+    tier: it ran no selection of its own to time. Subtracting the 0 gave the absolute epoch
+    (~1.8e9 s) as a selection time and wrecked every mean/max over the tier. `collect.py`'s
+    `selection_metrics` already drops these rows, so the plots now agree with the tables.
+    """
+    started = pd.to_numeric(df.get("selection_started_at"), errors="coerce")
+    assigned = pd.to_numeric(df.get("assigned_at"), errors="coerce")
+    valid = (started > 0) & (assigned > 0)
+    return (assigned - started).where(valid)
+
+
 def load_jobs_csv(csv_path: str, dedup: bool = True) -> pd.DataFrame:
     """Load an all_jobs.csv file: numeric columns, ONE row per job.
 
