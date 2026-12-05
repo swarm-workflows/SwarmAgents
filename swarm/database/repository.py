@@ -172,6 +172,65 @@ class Repository:
                           key, attempt, max_retries, backoff)
                 time.sleep(backoff)
 
+    # Writes N records as one atomic server-side step, keeping the state index exactly as
+    # `save` does: GET the old record, SET the new one, SADD the new state's index, SREM the
+    # old one when it changed. KEYS[i] is a record key; ARGV holds, per key, the JSON body,
+    # the state-index prefix ("state:L:G:") and the new state ("" for none).
+    _SAVE_BATCH_LUA = """
+    for i, key in ipairs(KEYS) do
+        local body = ARGV[3 * i - 2]
+        local prefix = ARGV[3 * i - 1]
+        local new_state = ARGV[3 * i]
+        local old = redis.call('GET', key)
+        redis.call('SET', key, body)
+        if new_state ~= '' then
+            redis.call('SADD', prefix .. new_state, key)
+            if old then
+                local ok, old_obj = pcall(cjson.decode, old)
+                if ok and type(old_obj) == 'table' and old_obj['state'] ~= nil then
+                    local old_state = tostring(old_obj['state'])
+                    if old_state ~= new_state then
+                        redis.call('SREM', prefix .. old_state, key)
+                    end
+                end
+            end
+        end
+    end
+    return #KEYS
+    """
+
+    def save_batch(self, items: List[tuple]) -> bool:
+        """Save several records in ONE round trip, atomically.
+
+        `items` is a list of `(obj, key_prefix, level, group)`. Equivalent to calling `save`
+        on each in order, without `precondition`/`require_existing`/`produced_*`, except that
+        all of them land or none does, and the whole batch costs one round trip instead of
+        three per record (WATCH, GET, MULTI/EXEC).
+
+        Written for delegation (`ResourceAgent._delegate_to_children`), which used to save the
+        coordinator's record and then each child copy separately: six round trips per job.
+        A coordinator 74 ms from the store could therefore delegate only 2.2 jobs/s, below
+        the rate at which it won jobs under burst (Hier-90 G=3, 2026-11-20).
+        """
+        if not items:
+            return True
+        keys, argv = [], []
+        for obj, key_prefix, level, group in items:
+            obj_id = obj.get("id") or obj.get(f"{key_prefix}_id")
+            if obj_id is None:
+                raise ValueError("obj_id must be set to save an object")
+            keys.append(f"{key_prefix}:{level}:{group}:{obj_id}")
+            new_state = obj.get(self.KEY_STATE)
+            argv.extend([json.dumps(obj), f"{self.KEY_STATE}:{level}:{group}:",
+                         "" if new_state is None else str(new_state)])
+        script = getattr(self, "_save_batch_script", None)
+        if script is None:
+            script = self.redis.register_script(self._SAVE_BATCH_LUA)
+            self._save_batch_script = script
+        script(keys=keys, args=argv)
+        self.saves += len(keys)
+        return True
+
     @staticmethod
     def _members_key(level: int, group: int) -> str:
         return f"members:{level}:{group}"

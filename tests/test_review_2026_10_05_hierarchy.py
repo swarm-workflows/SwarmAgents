@@ -153,25 +153,36 @@ class TestDelegationWritePath:
         assert job.state == ObjectState.READY
         assert coord.queues.pending_queue.gets(states=[ObjectState.PENDING]) == []
 
-    def test_a_failed_child_write_leaves_the_job_selected_for_retry(self):
+    @pytest.mark.parametrize("batch", [True, False])
+    def test_a_failed_child_write_leaves_the_job_selected_for_retry(self, batch):
         """§19: local state changes only after every write. A raise leaves the job in
-        selected_queue and untracked, so the next pass tries again."""
+        selected_queue and untracked, so the next pass tries again. On the batched path
+        (`runtime.delegation_batch_write`, default since 2026-12-04) the write is one atomic
+        step, so a failure also leaves no record and no child copy behind."""
         repo = Repository(_FakeRedis(), run_id="t")
         coord = _coordinator(repo)
+        coord.runtime_config = dict(coord.runtime_config or {}, delegation_batch_write=batch)
         job = _job("j1", ObjectState.READY, leader=coord.agent_id)
         coord.queues.selected_queue.add(job)
         coord._delegate_child_groups = lambda j, cg: [1]
-        real_save = repo.save
-
-        def flaky(obj, key_prefix=Repository.KEY_JOB, level=0, group=0, **kw):
-            if level == CHILD_LEVEL:
+        if batch:
+            def failing_batch(items):
                 raise ConnectionError("redis blip")
-            return real_save(obj=obj, key_prefix=key_prefix, level=level, group=group, **kw)
-        repo.save = flaky
+            repo.save_batch = failing_batch
+        else:
+            real_save = repo.save
+
+            def flaky(obj, key_prefix=Repository.KEY_JOB, level=0, group=0, **kw):
+                if level == CHILD_LEVEL:
+                    raise ConnectionError("redis blip")
+                return real_save(obj=obj, key_prefix=key_prefix, level=level, group=group, **kw)
+            repo.save = flaky
         with pytest.raises(ConnectionError):
             coord._delegate_to_children(job, [1])
         assert "j1" in coord.queues.selected_queue
         assert coord.delegated_jobs.get("j1") is None
+        if batch:
+            assert not [k for k in repo.redis.kv if k.startswith("job:")]
 
 
 # --------------------------------------------------------------------------- #

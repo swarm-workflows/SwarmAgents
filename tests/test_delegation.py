@@ -17,6 +17,8 @@ What these tests hold to:
 """
 import os
 import subprocess
+
+import yaml
 import sys
 import time
 
@@ -827,19 +829,53 @@ def test_explicit_g1_reproduces_the_preset_and_the_default_is_g2(tmp_path):
     assert _led_counts(default) == [1, 2, 2]
 
 
-def test_fan_out_is_refused_on_three_level_hierarchies(tmp_path):
-    """A three-level hierarchy sizes its super-groups in Level-1 agents, so changing how many
-    there are would need restructuring too. Refuse loudly rather than emit a broken topology."""
-    out = tmp_path / "three_level"
+def _gen_three_level(tmp_path, agents, G, *extra):
+    out = tmp_path / f"three_level_{agents}_{G}"
     out.mkdir()
     proc = subprocess.run(
-        [sys.executable, "generate_configs.py", "100", "10", "./config_swarm_multi.yml",
+        [sys.executable, "generate_configs.py", str(agents), "10", "./config_swarm_multi.yml",
          str(out), "hierarchical", "localhost", "100", "--seed", "42", "--skip-jobs",
-         "--groups-per-coordinator", "2"],
+         "--groups-per-coordinator", str(G), *extra],
         cwd=REPO, capture_output=True, text=True)
-    assert proc.returncode != 0, "a refused topology must not report success"
-    assert "only supported for two-level" in proc.stdout + proc.stderr
-    assert not [n for n in os.listdir(out) if n.endswith(".yml")]
+    topo = {}
+    for n in os.listdir(out):
+        if n.startswith("config_swarm_multi_") and n.endswith(".yml"):
+            with open(out / n) as fh:
+                topo[int(n[len("config_swarm_multi_"):-4])] = yaml.safe_load(fh)["topology"]
+    return proc, topo
+
+
+@pytest.mark.parametrize("agents,G", [(100, 2), (990, 3), (1000, 3)])
+def test_three_level_fan_out_builds_a_consistent_tree(tmp_path, agents, G):
+    """Since 2026-12-04 an explicit fan-out on a three-level fleet is built
+    (`_three_level_fanout`): G groups per Level-1 coordinator and G super-groups per Level-2
+    coordinator, the fleet still totalling N. Every parent/child and peer link must agree."""
+    proc, T = _gen_three_level(tmp_path, agents, G)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert sorted(T) == list(range(1, agents + 1))
+    for a, t in T.items():
+        peers = t.get("peer_agents") or []
+        for p in peers:
+            assert a in (T[p].get("peer_agents") or []), (a, p)
+            assert (T[p]["level"], T[p]["group"]) == (t["level"], t["group"]), (a, p)
+        if t["level"] < 2:
+            parent = T[t["parent"]]
+            assert parent["level"] == t["level"] + 1 and t["group"] in parent["children"], a
+        if t["level"] > 0:
+            assert 1 <= len(t["children"]) <= G, a
+            for g in t["children"]:
+                kids = [b for b, u in T.items() if u["level"] == t["level"] - 1 and u["group"] == g]
+                assert kids and all(T[b]["parent"] == a for b in kids), (a, g)
+    coords = [t for t in T.values() if t["level"] > 0]
+    assert any(len(t["children"]) == G for t in coords if t["level"] == 1)
+    assert any(len(t["children"]) > 1 for t in coords if t["level"] == 2)
+
+
+def test_three_level_fan_out_refuses_co_parents(tmp_path):
+    proc, T = _gen_three_level(tmp_path, 100, 2, "--co-parents", "2")
+    assert proc.returncode != 0
+    assert "does not support --co-parents" in proc.stdout + proc.stderr
+    assert not T
 
 
 def test_co_parents_concentrates_leadership_instead_of_spreading_choice(tmp_path):
@@ -921,7 +957,8 @@ def test_every_refused_topology_exits_non_zero(tmp_path):
         (["20"], "below the hierarchical minimum"),
         (["95"], "a size with no preset"),
         (["300"], "a size off the supported list"),
-        (["100", "--groups-per-coordinator", "2"], "fan-out on a three-level hierarchy"),
+        (["100", "--groups-per-coordinator", "2", "--co-parents", "2"],
+         "fan-out with co-parents on a three-level hierarchy"),
     ]
     for i, (extra, why) in enumerate(cases):
         out = tmp_path / f"refused{i}"

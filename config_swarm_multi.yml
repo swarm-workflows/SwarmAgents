@@ -56,6 +56,7 @@ runtime:
   empty_timeout_seconds: 300
   reselection_timeout_s: 300          # also the code default when the key is absent (was 60 until 2026-10-06)
   decided_unpersisted_grace_s: 60     # PBFT: a job decided here but still PENDING this long is re-elected; 0 disables
+  delegation_batch_write: true        # one atomic round trip per delegation (tier record + child copies); false = per-record saves as at the evaluation freeze
   fanout_workers: 64                  # send pool for broadcasts and fire-and-forget sends
   fanout_queue: 2048                  # sends queued before one is DROPPED (PBFT never retransmits)
   results_dir: swarm-multi
@@ -285,7 +286,9 @@ consensus:
                              # 5 % of the initiator's cost (0 = strict). Balanced costs flipped the
                              # cheapest agent round to round and slowed a 3-coordinator tier from
                              # 15-17 s to 26-30 s per decision at a burst (2026-10-19).
-    max_inflight: 16         # Max decisions with an outstanding query round at once — bounds
+    max_inflight: 64         # Max decisions with an outstanding query round at once — bounds
+                             # (16 until 2026-12-04: too small for a tier of 27 coordinators,
+                             # Hier-270 burst p95 130 s at 16 vs 7.9 s at 64, ISC'27 ablation)
                              # send demand to what the pool can drain (prevents congestion
                              # collapse under delegation bursts)
 

@@ -851,6 +851,14 @@ class ResourceAgent(Agent):
         return float(self.runtime_config.get("shutdown_drain_timeout_s", 20.0))
 
     @property
+    def delegation_batch_write(self) -> bool:
+        """`runtime.delegation_batch_write` (default true): write a delegation's tier record
+        and child copies in one atomic round trip (`Repository.save_batch`). False is the
+        pre-2026-12-04 path, a WATCHed `save` per record, kept so a cell can be re-run as it
+        was at the evaluation freeze."""
+        return bool((self.runtime_config or {}).get("delegation_batch_write", True))
+
+    @property
     def delegation_timeout_s(self) -> float:
         """
         Time threshold for monitoring delegated jobs at child level.
@@ -2095,9 +2103,6 @@ class ResourceAgent(Agent):
         # groups that have no copy — which the recovery path treats as
         # never-left — rather than child copies no record points at.
         job.delegated_groups = list(selected_groups)
-        self.repository.save(obj=job.to_dict(), key_prefix=Repository.KEY_JOB,
-                             level=self.topology.level,
-                             group=self.topology.group)
 
         # The child copy is a SEPARATE object. This used to set level and
         # state on `job` itself — the object still sitting in this agent's
@@ -2112,16 +2117,32 @@ class ResourceAgent(Agent):
         child.mark_submitted()
         child.mark_assigned()
 
-        for child_group in selected_groups:
-            self.repository.save(
-                obj=child.to_dict(),
-                key_prefix=Repository.KEY_JOB,
-                level=self.topology.level - 1,
-                group=child_group
-            )
-            self.logger.debug(
-                f"Delegated job {job_id} to level {self.topology.level - 1}, "
-                f"group {child_group}")
+        if self.delegation_batch_write:
+            # One atomic round trip for the tier record and every child copy. The old path
+            # cost about three round trips per record, so a coordinator 74 ms from the store
+            # delegated 2.2 jobs/s and fell behind the rate at which it won jobs under burst
+            # (Hier-90 G=3 Snow, 2026-11-20). Atomic is also strictly safer than the ordering
+            # argument above: there is no state with a record and no copies, or the reverse.
+            child_dict = child.to_dict()
+            items = [(job.to_dict(), Repository.KEY_JOB, self.topology.level,
+                      self.topology.group)]
+            items += [(child_dict, Repository.KEY_JOB, self.topology.level - 1, g)
+                      for g in selected_groups]
+            self.repository.save_batch(items)
+        else:
+            self.repository.save(obj=job.to_dict(), key_prefix=Repository.KEY_JOB,
+                                 level=self.topology.level,
+                                 group=self.topology.group)
+            for child_group in selected_groups:
+                self.repository.save(
+                    obj=child.to_dict(),
+                    key_prefix=Repository.KEY_JOB,
+                    level=self.topology.level - 1,
+                    group=child_group
+                )
+        self.logger.debug(
+            f"Delegated job {job_id} to level {self.topology.level - 1}, "
+            f"groups {list(selected_groups)}")
 
         # Local state only after every write landed (§19): a raise above
         # leaves the job in selected_queue for the next pass.

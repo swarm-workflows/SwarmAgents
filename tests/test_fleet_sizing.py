@@ -403,10 +403,12 @@ class TestGroupsPerCoordinatorDefault:
         assert "does not support; using 1" in proc.stdout
         assert self._fan_out(out) == 1
 
-    def test_but_an_explicit_request_is_still_refused_there(self, tmp_path):
-        proc, _ = self._gen(tmp_path, 100, "--groups-per-coordinator", "2")
-        assert proc.returncode != 0
-        assert "only supported for two-level hierarchies" in (proc.stdout + proc.stderr)
+    def test_but_an_explicit_request_is_built_there(self, tmp_path):
+        """Explicit G>1 on a three-level fleet is honoured since 2026-12-04; only the
+        default steps down (above)."""
+        proc, out = self._gen(tmp_path, 100, "--groups-per-coordinator", "2")
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert "Hierarchical fan-out (three-level)" in proc.stdout
 
     def test_an_explicit_one_is_honoured(self, tmp_path):
         proc, out = self._gen(tmp_path, 30, "--groups-per-coordinator", "1")

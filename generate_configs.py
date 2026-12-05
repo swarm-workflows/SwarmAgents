@@ -533,6 +533,90 @@ class SwarmConfigGenerator:
         prefix, _ = os.path.splitext(filename)
         return prefix
 
+    def _three_level_fanout(self, num_groups: int, G: int, coords_per_super_group: int):
+        """Lay out a three-level hierarchy where every coordinator leads G children.
+
+        Level-1 coordinator c leads Level-0 groups [c*G, (c+1)*G); Level-1 coordinators are
+        split into super-groups (their consensus peer groups) of about
+        `coords_per_super_group`, balanced to differ by at most one; Level-2 coordinator d
+        leads super-groups [d*G, (d+1)*G) and the Level-2 tier is one flat group. The fleet
+        totals `num_agents`: coordinator slots the fan-out frees go back to Level 0, balanced
+        across the groups, as the two-level fan-out does. Ids run Level 0, then 1, then 2.
+
+        Returns (agent_topo, group_sizes, num_l1_coordinators, num_super_groups).
+        """
+        c1 = math.ceil(num_groups / G)
+        nsg = math.ceil(c1 / max(1, coords_per_super_group))
+        c2 = math.ceil(nsg / G)
+        level_0_total = self.num_agents - c1 - c2
+        if level_0_total < num_groups:
+            raise TopologyError(
+                f"--groups-per-coordinator {G} leaves {level_0_total} Level-0 agents for "
+                f"{num_groups} groups; not enough to fill them.")
+        base, rem = divmod(level_0_total, num_groups)
+        group_sizes = [base + (1 if i < rem else 0) for i in range(num_groups)]
+        sbase, srem = divmod(c1, nsg)
+        sg_sizes = [sbase + (1 if i < srem else 0) for i in range(nsg)]
+
+        l1_base = level_0_total + 1
+        l2_base = l1_base + c1
+        # super-group of each Level-1 coordinator index, and its members
+        sg_of_coord, sg_members, k = {}, [], 0
+        for sg, size in enumerate(sg_sizes):
+            members = list(range(k, k + size))
+            sg_members.append(members)
+            for c in members:
+                sg_of_coord[c] = sg
+            k += size
+
+        topo = {}
+        start = 1
+        for group in range(num_groups):
+            coord = group // G
+            ids = list(range(start, start + group_sizes[group]))
+            for agent_id in ids:
+                topo[agent_id] = {
+                    "peers": [a for a in ids if a != agent_id],
+                    "parent": l1_base + coord,
+                    "children": None,
+                    "group": group,
+                    "level": 0,
+                    "group_size": group_sizes[group],
+                    "group_count": num_groups,
+                    "super_group": sg_of_coord[coord],
+                }
+            start += group_sizes[group]
+
+        for coord in range(c1):
+            sg = sg_of_coord[coord]
+            topo[l1_base + coord] = {
+                "peers": [l1_base + c for c in sg_members[sg] if c != coord],
+                "parent": l2_base + sg // G,
+                "children": list(range(coord * G, min((coord + 1) * G, num_groups))),
+                "group": sg,
+                "level": 1,
+                "group_size": len(sg_members[sg]),
+                "group_count": nsg,
+                "super_group": sg,
+                "primary_group": coord * G,
+            }
+
+        for d in range(c2):
+            topo[l2_base + d] = {
+                "peers": [l2_base + e for e in range(c2) if e != d],
+                "parent": None,
+                "children": list(range(d * G, min((d + 1) * G, nsg))),
+                "group": 0,
+                "level": 2,
+                "group_size": c2,
+                "group_count": 1,
+                "super_group": d,
+            }
+        print(f"Hierarchical fan-out (three-level): {c2} Level-2 x {G} super-groups, "
+              f"{c1} Level-1 in {nsg} super-groups of {sorted(set(sg_sizes))} x {G} groups, "
+              f"{level_0_total} Level-0 agents in groups of {sorted(set(group_sizes))}")
+        return topo, group_sizes, c1, nsg
+
     def generate_configs(
         self,
         flavor_percentages,
@@ -757,13 +841,12 @@ class SwarmConfigGenerator:
                           f"({self.num_agents} agents) does not support; using 1. Delegation "
                           f"is inert at 1 — each coordinator has a single candidate.")
                     G = 1
-                else:
+                elif int(self.co_parent_count or 1) > 1:
+                    # Explicit G>1 on a three-level fleet is built by `_three_level_fanout`
+                    # (2026-12-04), which lays out one parent per group and per super-group.
                     raise TopologyError(
-                        f"--groups-per-coordinator {G} is only supported for two-level "
-                        f"hierarchies (30, 60, 90, 110, 120, 250, 270 agents); "
-                        f"{self.num_agents} agents builds a three-level hierarchy, whose "
-                        f"super-groups are sized in Level-1 agents and would need "
-                        f"restructuring too.")
+                        f"--groups-per-coordinator {G} on a three-level hierarchy "
+                        f"({self.num_agents} agents) does not support --co-parents > 1.")
             # A wider fan-out means FEWER coordinators (num_coords = ceil(num_groups / G)),
             # and co-parents are capped at the coordinator count. So a default fan-out can
             # silently shrink an explicitly requested --co-parents: on Hier-30, G=2 leaves 3
@@ -806,162 +889,170 @@ class SwarmConfigGenerator:
                         f"--groups-per-coordinator {G} leaves {short} Level-0 agents for "
                         f"{num_groups} groups; not enough to fill them.")
 
-            num_coords = math.ceil(num_groups / G)
-
-            # Coordinator slots freed by the larger fan-out go back to Level 0, so the fleet
-            # still has exactly num_agents agents and run_test's 1..N id range stays valid.
-            # Groups then differ in size by at most one; each agent reports its own group's
-            # size. At G=1 this is skipped entirely, so the presets are reproduced byte for
-            # byte rather than recomputed.
-            if G > 1:
-                level_0_total = self.num_agents - num_coords
-                base, remainder = divmod(level_0_total, num_groups)
-                group_sizes = [base + (1 if i < remainder else 0) for i in range(num_groups)]
-                level_1_base = level_0_total + 1
-                print(f"Hierarchical fan-out: {num_coords} coordinator(s) x {G} group(s) each, "
-                      f"{level_0_total} Level-0 agents in groups of {sorted(set(group_sizes))}")
+            if num_super_groups > 0 and G > 1:
+                # Three-level fan-out: G groups per Level-1 coordinator AND G super-groups per
+                # Level-2 coordinator, laid out by its own helper so G=1 stays byte for byte.
+                (fanout_topo, group_sizes, num_coords,
+                 num_super_groups) = self._three_level_fanout(
+                    num_groups=num_groups, G=G, coords_per_super_group=groups_per_super_group)
+                agent_topo.update(fanout_topo)
             else:
-                group_sizes = [group_size] * num_groups
+                num_coords = math.ceil(num_groups / G)
 
-            group_starts = []
-            _next = 1
-            for size in group_sizes:
-                group_starts.append(_next)
-                _next += size
+                # Coordinator slots freed by the larger fan-out go back to Level 0, so the fleet
+                # still has exactly num_agents agents and run_test's 1..N id range stays valid.
+                # Groups then differ in size by at most one; each agent reports its own group's
+                # size. At G=1 this is skipped entirely, so the presets are reproduced byte for
+                # byte rather than recomputed.
+                if G > 1:
+                    level_0_total = self.num_agents - num_coords
+                    base, remainder = divmod(level_0_total, num_groups)
+                    group_sizes = [base + (1 if i < remainder else 0) for i in range(num_groups)]
+                    level_1_base = level_0_total + 1
+                    print(f"Hierarchical fan-out: {num_coords} coordinator(s) x {G} group(s) each, "
+                          f"{level_0_total} Level-0 agents in groups of {sorted(set(group_sizes))}")
+                else:
+                    group_sizes = [group_size] * num_groups
 
-            # Build co-parent assignment map (circular round-robin)
-            K = self.co_parent_count
-            level_1_agents = [level_1_base + c for c in range(num_coords)]
+                group_starts = []
+                _next = 1
+                for size in group_sizes:
+                    group_starts.append(_next)
+                    _next += size
 
-            if num_super_groups > 0:
-                # Three-level: apply circular assignment within each super-group
-                co_parent_map = {}
-                for sg in range(num_super_groups):
-                    sg_start = sg * groups_per_super_group
-                    sg_end = sg_start + groups_per_super_group
-                    sg_agents = level_1_agents[sg_start:sg_end]
-                    for i, group in enumerate(range(sg_start, sg_end)):
-                        parents = []
-                        for k in range(K):
-                            parent_idx = (i + k) % len(sg_agents)
-                            parents.append(sg_agents[parent_idx])
-                        co_parent_map[group] = sorted(parents)
-            else:
-                # Two-level: circular assignment across all Level-1 agents, starting from the
-                # coordinator that owns the group. At G=1 `group // G == group`, so this is the
-                # original assignment; at G>1 a coordinator's own G groups list it first and
-                # the extra co-parents walk outward from there.
-                co_parent_map = {}
-                for group in range(num_groups):
-                    owner_idx = group // G
-                    parents = []
-                    if K > len(level_1_agents) and group == 0:
-                        # Pre-dates the fan-out default and is reported rather than raised,
-                        # since existing campaign scripts rely on the capped behaviour: a
-                        # group cannot have more co-parents than there are coordinators.
-                        print(f"WARNING: --co-parents {K} exceeds the {len(level_1_agents)} "
-                              f"coordinator(s) this topology has; using "
-                              f"{len(level_1_agents)}.")
-                    for k in range(min(K, len(level_1_agents))):
-                        parent_idx = (owner_idx + k) % len(level_1_agents)
-                        parents.append(level_1_agents[parent_idx])
-                    co_parent_map[group] = sorted(set(parents))
-
-            # Level 0 (leaf/worker agents)
-            for group in range(num_groups):
-                start = group_starts[group]
-                end = start + group_sizes[group]
-
-                # Primary parent is lowest-ID co-parent (backward compat)
-                parent_id = co_parent_map[group][0]
-
-                # For 3-level hierarchy, determine super-group
-                super_group = group // groups_per_super_group if num_super_groups > 0 else 0
-
-                for agent_id in range(start, end):
-                    peers = [a for a in range(start, end) if a != agent_id]
-                    topo_entry = {
-                        "peers": peers,
-                        "parent": parent_id,
-                        "children": None,
-                        "group": group,
-                        "level": 0,
-                        "group_size": group_sizes[group],
-                        "group_count": num_groups,
-                        "super_group": super_group
-                    }
-                    if K > 1:
-                        topo_entry["co_parents"] = co_parent_map[group]
-                    agent_topo[agent_id] = topo_entry
-
-            # Level 1 (group coordinators). Iterates COORDINATORS, not groups: with
-            # --groups-per-coordinator G there are ceil(num_groups / G) of them, and each one
-            # exclusively parents groups [c*G, (c+1)*G). At G=1 the two are the same thing and
-            # `group` below is the coordinator's own single group, as before.
-            for coord_idx in range(num_coords):
-                group = coord_idx * G          # this coordinator's first (primary) group
-                parent_id = level_1_base + coord_idx
+                # Build co-parent assignment map (circular round-robin)
+                K = self.co_parent_count
+                level_1_agents = [level_1_base + c for c in range(num_coords)]
 
                 if num_super_groups > 0:
-                    # Three-level hierarchy: Level-1 coordinators form groups within super-groups
-                    super_group = group // groups_per_super_group
-                    super_group_start = super_group * groups_per_super_group
-                    super_group_end = super_group_start + groups_per_super_group
-
-                    # Peers are other Level-1 coordinators in same super-group
-                    peers = [level_1_base + i for i in range(super_group_start, super_group_end) if i != group]
-                    level_1_parent = level_2_base + super_group
+                    # Three-level: apply circular assignment within each super-group
+                    co_parent_map = {}
+                    for sg in range(num_super_groups):
+                        sg_start = sg * groups_per_super_group
+                        sg_end = sg_start + groups_per_super_group
+                        sg_agents = level_1_agents[sg_start:sg_end]
+                        for i, group in enumerate(range(sg_start, sg_end)):
+                            parents = []
+                            for k in range(K):
+                                parent_idx = (i + k) % len(sg_agents)
+                                parents.append(sg_agents[parent_idx])
+                            co_parent_map[group] = sorted(parents)
                 else:
-                    # Two-level hierarchy: Level-1 coordinators form flat mesh
-                    peers = [level_1_base + i for i in range(num_coords) if i != coord_idx]
-                    level_1_parent = None
+                    # Two-level: circular assignment across all Level-1 agents, starting from the
+                    # coordinator that owns the group. At G=1 `group // G == group`, so this is the
+                    # original assignment; at G>1 a coordinator's own G groups list it first and
+                    # the extra co-parents walk outward from there.
+                    co_parent_map = {}
+                    for group in range(num_groups):
+                        owner_idx = group // G
+                        parents = []
+                        if K > len(level_1_agents) and group == 0:
+                            # Pre-dates the fan-out default and is reported rather than raised,
+                            # since existing campaign scripts rely on the capped behaviour: a
+                            # group cannot have more co-parents than there are coordinators.
+                            print(f"WARNING: --co-parents {K} exceeds the {len(level_1_agents)} "
+                                  f"coordinator(s) this topology has; using "
+                                  f"{len(level_1_agents)}.")
+                        for k in range(min(K, len(level_1_agents))):
+                            parent_idx = (owner_idx + k) % len(level_1_agents)
+                            parents.append(level_1_agents[parent_idx])
+                        co_parent_map[group] = sorted(set(parents))
 
-                # Level-1 group metadata should reflect the super-group (not the child group id)
-                # For 2-level hierarchies, all Level-1 agents are in the same group (0)
-                l1_group = super_group if num_super_groups > 0 else 0
-                l1_group_count = num_super_groups if num_super_groups > 0 else 1
-                # Level 1 group_size should be the number of Level 1 coordinators in the peer group
-                l1_group_size = groups_per_super_group if num_super_groups > 0 else num_coords
+                # Level 0 (leaf/worker agents)
+                for group in range(num_groups):
+                    start = group_starts[group]
+                    end = start + group_sizes[group]
 
-                # Determine which groups this agent co-parents
-                my_groups = {g: co_parent_map[g] for g in range(num_groups) if parent_id in co_parent_map[g]}
+                    # Primary parent is lowest-ID co-parent (backward compat)
+                    parent_id = co_parent_map[group][0]
 
-                topo_entry = {
-                    "peers": peers,
-                    "parent": level_1_parent,
-                    "children": sorted(my_groups.keys()),
-                    "group": l1_group,
-                    "level": 1,
-                    "group_size": l1_group_size,
-                    "group_count": l1_group_count,
-                    "super_group": super_group if num_super_groups > 0 else 0,
-                    "primary_group": group,
-                }
-                if K > 1:
-                    topo_entry["co_parent_groups"] = {g: my_groups[g] for g in sorted(my_groups.keys())}
-                agent_topo[parent_id] = topo_entry
+                    # For 3-level hierarchy, determine super-group
+                    super_group = group // groups_per_super_group if num_super_groups > 0 else 0
 
-            # Level 2 (super-coordinators) - only for three-level hierarchy
-            if num_super_groups > 0:
-                for super_group in range(num_super_groups):
-                    super_coord_id = level_2_base + super_group
+                    for agent_id in range(start, end):
+                        peers = [a for a in range(start, end) if a != agent_id]
+                        topo_entry = {
+                            "peers": peers,
+                            "parent": parent_id,
+                            "children": None,
+                            "group": group,
+                            "level": 0,
+                            "group_size": group_sizes[group],
+                            "group_count": num_groups,
+                            "super_group": super_group
+                        }
+                        if K > 1:
+                            topo_entry["co_parents"] = co_parent_map[group]
+                        agent_topo[agent_id] = topo_entry
 
-                    # Peers are other Level-2 super-coordinators
-                    peers = [level_2_base + i for i in range(num_super_groups) if i != super_group]
+                # Level 1 (group coordinators). Iterates COORDINATORS, not groups: with
+                # --groups-per-coordinator G there are ceil(num_groups / G) of them, and each one
+                # exclusively parents groups [c*G, (c+1)*G). At G=1 the two are the same thing and
+                # `group` below is the coordinator's own single group, as before.
+                for coord_idx in range(num_coords):
+                    group = coord_idx * G          # this coordinator's first (primary) group
+                    parent_id = level_1_base + coord_idx
 
-                    # Children is the Level 1 group (super_group) managed by this Level 2 agent
-                    children = [super_group]
+                    if num_super_groups > 0:
+                        # Three-level hierarchy: Level-1 coordinators form groups within super-groups
+                        super_group = group // groups_per_super_group
+                        super_group_start = super_group * groups_per_super_group
+                        super_group_end = super_group_start + groups_per_super_group
 
-                    agent_topo[super_coord_id] = {
+                        # Peers are other Level-1 coordinators in same super-group
+                        peers = [level_1_base + i for i in range(super_group_start, super_group_end) if i != group]
+                        level_1_parent = level_2_base + super_group
+                    else:
+                        # Two-level hierarchy: Level-1 coordinators form flat mesh
+                        peers = [level_1_base + i for i in range(num_coords) if i != coord_idx]
+                        level_1_parent = None
+
+                    # Level-1 group metadata should reflect the super-group (not the child group id)
+                    # For 2-level hierarchies, all Level-1 agents are in the same group (0)
+                    l1_group = super_group if num_super_groups > 0 else 0
+                    l1_group_count = num_super_groups if num_super_groups > 0 else 1
+                    # Level 1 group_size should be the number of Level 1 coordinators in the peer group
+                    l1_group_size = groups_per_super_group if num_super_groups > 0 else num_coords
+
+                    # Determine which groups this agent co-parents
+                    my_groups = {g: co_parent_map[g] for g in range(num_groups) if parent_id in co_parent_map[g]}
+
+                    topo_entry = {
                         "peers": peers,
-                        "parent": None,
-                        "children": children,
-                        "group": 0,
-                        "level": 2,
-                        "group_size": super_group_size,
-                        "group_count": 1,
-                        "super_group": super_group
+                        "parent": level_1_parent,
+                        "children": sorted(my_groups.keys()),
+                        "group": l1_group,
+                        "level": 1,
+                        "group_size": l1_group_size,
+                        "group_count": l1_group_count,
+                        "super_group": super_group if num_super_groups > 0 else 0,
+                        "primary_group": group,
                     }
+                    if K > 1:
+                        topo_entry["co_parent_groups"] = {g: my_groups[g] for g in sorted(my_groups.keys())}
+                    agent_topo[parent_id] = topo_entry
+
+                # Level 2 (super-coordinators) - only for three-level hierarchy
+                if num_super_groups > 0:
+                    for super_group in range(num_super_groups):
+                        super_coord_id = level_2_base + super_group
+
+                        # Peers are other Level-2 super-coordinators
+                        peers = [level_2_base + i for i in range(num_super_groups) if i != super_group]
+
+                        # Children is the Level 1 group (super_group) managed by this Level 2 agent
+                        children = [super_group]
+
+                        agent_topo[super_coord_id] = {
+                            "peers": peers,
+                            "parent": None,
+                            "children": children,
+                            "group": 0,
+                            "level": 2,
+                            "group_size": super_group_size,
+                            "group_count": 1,
+                            "super_group": super_group
+                        }
 
             # The presets above hardcode a fleet size each, and the `<= 110` branch accepts a
             # RANGE while building a 110-agent hierarchy. Ask for 90 and the topology places

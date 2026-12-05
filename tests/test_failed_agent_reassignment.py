@@ -68,6 +68,26 @@ class _FakeRedis:
     def mget(self, keys):
         return [self.kv.get(k) for k in keys]
 
+    def register_script(self, source):
+        """Only `Repository.save_batch`'s script is used against this fake; it is emulated
+        here with the same steps (GET, SET, index the new state, drop the old one)."""
+        import json as _json
+        fake = self
+
+        def run(keys=(), args=()):
+            for i, key in enumerate(keys):
+                body, prefix, new_state = args[3 * i], args[3 * i + 1], args[3 * i + 2]
+                old = fake.get(key)
+                fake.set(key, body)
+                if new_state:
+                    fake.sadd(prefix + new_state, key)
+                    if old:
+                        old_state = _json.loads(old).get("state")
+                        if old_state is not None and str(old_state) != new_state:
+                            fake.srem(prefix + str(old_state), key)
+            return len(keys)
+        return run
+
     def pipeline(self):
         outer = self
 

@@ -47,7 +47,7 @@ class TestOneDefaultPerKey:
     def test_the_snow_constructor_uses_the_same_table(self):
         eng = GossipConsensusEngine(agent_id=1, host=MagicMock(), transport=MagicMock(),
                                     router=MagicMock())
-        assert (eng.k, eng.beta, eng.max_inflight) == (10, 6, 16)
+        assert (eng.k, eng.beta, eng.max_inflight) == (10, 6, 64)
         assert eng.round_timeout_s == pytest.approx(0.3)
         assert not hasattr(eng, "alpha_k")                      # dead field removed
 

@@ -138,7 +138,7 @@ SNOW_DEFAULTS = {
     "local_sample_frac": 1.0,
     "send_workers": 64,
     "send_timeout_ms": 300,
-    "max_inflight": 16,
+    "max_inflight": 64,
     "tie_tolerance": 0.05,
 }
 
