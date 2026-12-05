@@ -14,6 +14,8 @@ run tree someone listed. Keys (all paths relative to the manifest's directory un
         exclude_runs:                optional; one named run withdrawn, with its reason
           - {cell: <cell>, run: runNN, why: <text>}
         as: <source name>            optional; pool these runs with that source's cells (a redo)
+        drop_cells:                  optional; leave whole cells out, with the reason
+          {engines: [snow, ...], cells: [<cell>, ...], why: <text>}
     e2_events: <timecourse.py events.csv>        (F5)
     e3a_cells: <e3a.py cells.csv>               (F3; its sibling per_run.csv is read; a list is allowed)
     t6_per_workflow: <t6_compare.py csv>        (T-6 table; a list is allowed)
@@ -53,6 +55,9 @@ ENTITY_STYLE = {
     "pbft": ("#2a78d6", "o", "PBFT"),
     "snow": ("#eb6834", "s", "Snow"),
     "hybrid": ("#1baf7a", "^", "Hybrid"),
+    # engine per tier, leaf/coordinator (ISC'27 re-run): PBFT leaves + Snow coordinators, and the reverse
+    "ps": ("#1baf7a", "^", "P/S"),
+    "sp": ("#8a5a00", "<", "S/P"),
     "greedy": ("#eda100", "D", "Greedy"),
     "round-robin": ("#e87ba4", "v", "Round-robin"),
     "random": ("#008300", "P", "Random"),
@@ -62,7 +67,9 @@ POLICY_ORDER = ["random", "eps", "ucb1", "linucb-shared", "linucb-pergroup", "li
 POLICY_LABEL = {"random": "random", "eps": "ε-greedy", "ucb1": "UCB1", "linucb-shared": "LinUCB (shared)",
                 "linucb-pergroup": "LinUCB (per-group)", "lints": "LinTS",
                 "linucb-noguard": "LinUCB, no guard", "linucb-nodecay": "LinUCB, no decay"}
-ENGINES = "pbft|snow|hybrid|greedy|round-robin|random|sparrow"
+ENGINES = "pbft|snow|hybrid|sparrow|ps|sp|greedy|round-robin|random"
+#: Engines that are consensus protocols (their cells carry a delegation plane, not "baseline").
+CONSENSUS = ("pbft", "snow", "hybrid", "ps", "sp")
 CELL_RE = re.compile(rf"^(?P<exp>e\d[a-z]*)(?:-(?P<variant>mixshift|workday))?-(?P<topo>hier|mesh)"
                      rf"(?P<agents>\d+)-(?P<engine>{ENGINES})(?:-(?P<rest>.*))?$")
 
@@ -98,6 +105,8 @@ VALIDITY = [  # (column, rule, why) — a run breaking any rule is listed in val
 # ---------------------------------------------------------------- loading
 #: Runs withdrawn by a manifest `exclude_runs` entry, as validity.md rows (filled by load_runs).
 EXCLUDED: list[str] = []
+#: Cells a manifest `drop_cells` entry leaves out of a source, as validity.md rows (filled by load_runs).
+DROPPED: list[str] = []
 
 
 def _path(base: Path, p) -> Path:
@@ -127,7 +136,7 @@ def parse_cell(cell: str) -> dict:
     elif rest.endswith("burst"):
         rest = rest[: -len("burst")].rstrip("-")
     return {"exp": m["exp"], "topo": m["topo"], "agents": int(m["agents"]), "engine": m["engine"],
-            "plane": rest or ("" if m["engine"] in ("pbft", "snow", "hybrid") else "baseline"),
+            "plane": rest or ("" if m["engine"] in CONSENSUS else "baseline"),
             "arrival": arrival, "variant": m["variant"] or ""}
 
 
@@ -150,6 +159,19 @@ def load_runs(manifest: dict, base: Path) -> pd.DataFrame:
                 raise SystemExit(f"source {src['name']}: exclude_runs names {ex['cell']}/{ex['run']}, "
                                  f"which is not in {p}")
             EXCLUDED.append(f"| {src['name']} | {ex['cell']} | {ex['run']} | {ex['why']} |")
+            w = w[~hit].copy()
+        # `drop_cells`: whole cells this source no longer contributes, named explicitly or by engine,
+        # with the reason -- e.g. the frozen Snow cells once a re-run source replaces them. Listed in
+        # validity.md, one row per cell, so a superseded number cannot reach a table silently.
+        dc = src.get("drop_cells")
+        if dc:
+            eng = w["cell"].map(lambda c: parse_cell(c)["engine"])
+            hit = eng.isin(dc.get("engines") or []) | w["cell"].isin(dc.get("cells") or [])
+            for named in dc.get("cells") or []:
+                if not (w["cell"] == named).any():
+                    raise SystemExit(f"source {src['name']}: drop_cells names {named}, which is not in {p}")
+            for cell, g in w[hit].groupby("cell", sort=True):
+                DROPPED.append(f"| {src['name']} | {cell} | {len(g)} | {dc['why']} |")
             w = w[~hit].copy()
         # `as`: file these runs under another source's name, so a redo pools with its cell
         w["source"] = src.get("as", src["name"])
@@ -281,7 +303,7 @@ def figures(runs, cells, manifest, base, out) -> list[str]:
     written = []
     burst = cells[(cells.arrival == "burst") & (cells.variant == "")]
     flat = burst[(burst.topo == "mesh") & burst.plane.isin(["analytic"])]
-    hier = burst[(burst.topo == "hier") & (burst.plane == "analytic") & burst.exp.isin(["e0", "e1"])]
+    hier = burst[(burst.topo == "hier") & (burst.plane == "analytic") & burst.exp.isin(["e0", "e1", "e8"])]
 
     # F1 — collapse and repair on the flat ladder (completion), and what the hierarchy that never
     # collapses costs instead (arrival→assigned p95, the latency the livelock and "bounded latency
@@ -292,6 +314,7 @@ def figures(runs, cells, manifest, base, out) -> list[str]:
         _ladder(axes[0], flat, "completion_pct", "jobs completed (%)", ["pbft", "snow"])
         axes[0].set_title("flat mesh: completion", fontsize=8)
         axes[0].set_ylim(0, 105)
+        # same engine at every tier (P/P against S/S); the per-tier mixes are Table tab:tier and F2
         _ladder(axes[1], hier, "sched_latency_p95", "arrival→assigned p95 (s)", ["pbft", "snow", "hybrid"])
         axes[1].set_title(f"hierarchy: scheduling latency{completion_note(runs, hier)}", fontsize=8)
         axes[1].set_ylim(bottom=0)
@@ -304,9 +327,9 @@ def figures(runs, cells, manifest, base, out) -> list[str]:
         fig, axes = plt.subplots(1, 3, figsize=(9, 2.7), layout="constrained")
         _ladder(axes[0], flat, "consensus_msgs_per_job", "consensus msgs / job", ["pbft", "snow"])
         axes[0].set_title("flat mesh", fontsize=8)
-        _ladder(axes[1], hier, "consensus_msgs_per_job", "consensus msgs / job", ["pbft", "snow", "hybrid"])
+        _ladder(axes[1], hier, "consensus_msgs_per_job", "consensus msgs / job", ["pbft", "ps", "sp", "snow", "hybrid"])
         axes[1].set_title("hierarchy", fontsize=8)
-        _ladder(axes[2], hier, "l1_selection_p95", "coordinator decision p95 (s)", ["pbft", "snow", "hybrid"])
+        _ladder(axes[2], hier, "l1_selection_p95", "coordinator decision p95 (s)", ["pbft", "ps", "sp", "snow", "hybrid"])
         axes[2].set_title("hierarchy, coordinator tier", fontsize=8)
         for a in axes[1:]:
             a.set_ylim(bottom=0)
@@ -316,11 +339,11 @@ def figures(runs, cells, manifest, base, out) -> list[str]:
         plt.close(fig)
 
     # F3 — coordinator decision time by measured RTT bin (E3a), Hier-90 analytic burst
-    e3 = [p for p in _as_list(manifest.get("e3a_cells")) if _path(base, p).exists()]
+    e3 = _aux(manifest, "e3a_cells", base, beside="per_run.csv")
     if e3:
         # mean ± sd over runs, from e3a.py's per_run.csv beside each cells.csv (its cells.csv
         # carries a 95 % t-interval, not the sd every other figure shows)
-        pr = pd.concat([pd.read_csv(_path(base, p).parent / "per_run.csv") for p in e3], ignore_index=True)
+        pr = pd.concat([f for _, f in e3], ignore_index=True)
         c = (pr.groupby(["cell", "bin"])["l1_p50"].agg(l1_p50="mean", l1_p50_sd=lambda v: sd(v))
              .reset_index())
         m = c["cell"].map(parse_cell).apply(pd.Series)
@@ -350,38 +373,44 @@ def figures(runs, cells, manifest, base, out) -> list[str]:
             _save(fig, out, "F3_rtt_bins", written)
             plt.close(fig)
 
-    # F4 — delegation regret by policy, per engine (E2 base cells)
+    # F4 — delegation regret by policy, per engine, one panel per fleet (E2 base cells; the
+    # re-run adds a Hier-270 sweep, whose policies must not share an axis with Hier-90's)
     e2 = cells[(cells.exp == "e2") & (cells.variant == "") & cells.regret_mean.notna()] \
         if "regret_mean" in cells else cells.iloc[0:0]
     if not e2.empty:
-        fig, ax = plt.subplots(figsize=(4.6, 2.4))
-        pols = [p for p in POLICY_ORDER if p in set(e2.plane)]
-        engines = [e for e in ("pbft", "snow", "hybrid") if e in set(e2.engine)]
-        width = 0.8 / max(1, len(engines))
-        for i, e in enumerate(engines):
-            d = e2[e2.engine == e].set_index("plane").reindex(pols)
-            color, _, label = ENTITY_STYLE[e]
-            ax.bar(np.arange(len(pols)) + i * width, d.regret_mean, width * 0.92,
-                   yerr=d.regret_mean_sd, color=color, label=label, capsize=2)
-        ax.set_xticks(np.arange(len(pols)) + width * (len(engines) - 1) / 2,
-                      [POLICY_LABEL.get(p, p) for p in pols], rotation=25, ha="right", fontsize=7)
-        ax.set_ylabel("regret vs oracle (mean)")
-        ax.set_ylim(bottom=0)
-        ax.legend(loc="upper right")
+        sizes = sorted(e2.agents.dropna().unique())
+        fig, axes = plt.subplots(1, len(sizes), figsize=(4.6 * len(sizes), 2.4), squeeze=False,
+                                 layout="constrained")
+        for ax, n in zip(axes[0], sizes):
+            d_n = e2[e2.agents == n]
+            pols = [p for p in POLICY_ORDER if p in set(d_n.plane)]
+            engines = [e for e in ENTITY_STYLE if e in set(d_n.engine)]
+            width = 0.8 / max(1, len(engines))
+            for i, e in enumerate(engines):
+                d = d_n[d_n.engine == e].set_index("plane").reindex(pols)
+                color, _, label = ENTITY_STYLE[e]
+                ax.bar(np.arange(len(pols)) + i * width, d.regret_mean, width * 0.92,
+                       yerr=d.regret_mean_sd, color=color, label=label, capsize=2)
+            ax.set_xticks(np.arange(len(pols)) + width * (len(engines) - 1) / 2,
+                          [POLICY_LABEL.get(p, p) for p in pols], rotation=25, ha="right", fontsize=7)
+            ax.set_ylabel("regret vs oracle (mean)")
+            ax.set_ylim(bottom=0)
+            ax.set_title(f"Hier-{int(n)}", fontsize=8)
+        _fig_legend(fig, axes[0])
         _save(fig, out, "F4_regret", written)
         plt.close(fig)
 
     # F5 — re-adoption of a group after its outage and rejoin (E2b events)
-    ev = [p for p in _as_list(manifest.get("e2_events")) if _path(base, p).exists()]
+    ev = _aux(manifest, "e2_events", base)
     if ev:
-        e = pd.concat([pd.read_csv(_path(base, p)) for p in ev], ignore_index=True)
+        e = pd.concat([f for _, f in ev], ignore_index=True)
         e = e[e.event == "outage"].copy()
         if not e.empty:
             m = e["cell"].map(parse_cell).apply(pd.Series)
             e = pd.concat([e.drop(columns=[x for x in m.columns if x in e]), m], axis=1)
             fig, ax = plt.subplots(figsize=(4.6, 2.4))
             arms = [p for p in POLICY_ORDER + ["linucb-nodecay"] if p in set(e.plane)]
-            engines = [x for x in ("pbft", "snow", "hybrid") if x in set(e.engine)]
+            engines = [x for x in ENTITY_STYLE if x in set(e.engine) and x in CONSENSUS]
             width = 0.8 / max(1, len(engines))
             for i, en in enumerate(engines):
                 color, marker, label = ENTITY_STYLE[en]
@@ -409,7 +438,7 @@ def figures(runs, cells, manifest, base, out) -> list[str]:
               & pd.to_numeric(r.regret_mean, errors="coerce").notna()]
         if not r.empty:
             fig, ax = plt.subplots(figsize=(3.6, 2.8), layout="constrained")
-            for e in ("pbft", "snow", "hybrid"):
+            for e in CONSENSUS:
                 d = r[r.engine == e]
                 if d.empty:
                     continue
@@ -438,6 +467,29 @@ def _as_list(v):
     return [] if v is None else (v if isinstance(v, list) else [v])
 
 
+def _aux(manifest: dict, key: str, base: Path, beside: str | None = None) -> list:
+    """`[(path, frame)]` for an auxiliary input list, each entry a path or
+    `{path: <file>, drop_engines: [snow, ...]}`. Rows of a dropped engine are removed (by the
+    cell named in a `cell` column, else in `run` as "cell/run"), so an auxiliary file from a
+    superseded campaign cannot bring its numbers back. `beside` reads that file next to the
+    named one instead (e3a's per_run.csv beside its cells.csv). Missing files are skipped."""
+    out = []
+    for entry in _as_list(manifest.get(key)):
+        rel, drop = (entry, set()) if not isinstance(entry, dict) else \
+            (entry["path"], set(entry.get("drop_engines") or []))
+        p = _path(base, rel)
+        if beside:
+            p = p.parent / beside
+        if not p.exists():
+            continue
+        f = pd.read_csv(p)
+        if drop and len(f):
+            cell = f["cell"] if "cell" in f else f["run"].astype(str).str.split("/").str[0]
+            f = f[~cell.map(lambda c: parse_cell(str(c))["engine"]).isin(drop)]
+        out.append((p if not beside else p.parent / Path(rel).name, f))
+    return out
+
+
 # ---------------------------------------------------------------- tables
 def tables_md(runs, cells, manifest, base) -> str:
     L = ["# Paper tables (generated by evaluation/paper/build.py; do not edit)\n"]
@@ -449,16 +501,15 @@ def tables_md(runs, cells, manifest, base) -> str:
             vals = [fmt(r.get(c), r.get(c + "_sd"), nd) for c, _, nd in METRICS if c in g]
             L.append(f"| {r['cell']} | {r['n']} | " + " | ".join(vals) + " |")
 
-    es = [p for p in _as_list(manifest.get("events_summary")) if _path(base, p).exists()]
+    es = _aux(manifest, "events_summary", base)
     if es:
         # A run withdrawn from its source (`exclude_runs`) is withdrawn here too: an events file
         # belongs to the source whose collect directory it sits in.
         withdrawn = {src["name"]: {(x["cell"], x["run"]) for x in src.get("exclude_runs") or []}
                      for src in manifest.get("sources") or []}
         parts = []
-        for p in es:
-            f = pd.read_csv(_path(base, p))
-            gone = withdrawn.get(_path(base, p).parent.name) or set()
+        for p, f in es:
+            gone = withdrawn.get(p.parent.name) or set()
             if gone:
                 f = f[[(c, r) not in gone for c, r in zip(f["cell"], f["run"])]]
             parts.append(f)
@@ -475,10 +526,9 @@ def tables_md(runs, cells, manifest, base) -> str:
                 vals.append("–" if v.empty else fmt(v.mean(), sd(v), 1))
             L.append(f"| {cell} | {len(g)} | {g.event.iloc[0]} | {oc or '–'} | " + " | ".join(vals) + " |")
 
-    t6 = [p for p in _as_list(manifest.get("t6_per_workflow")) if _path(base, p).exists()]
+    t6 = _aux(manifest, "t6_per_workflow", base)
     if t6:
-        t = pd.concat([pd.read_csv(_path(base, p)).assign(set=Path(p).parent.name) for p in t6],
-                      ignore_index=True)
+        t = pd.concat([f.assign(set=p.parent.name) for p, f in t6], ignore_index=True)
         # one row per CELL: PBFT and Snow runs are different engines, never repeats of one another.
         # t6_compare labels a run "cell/run"; the E6 concat carries an explicit cell column.
         lab = t["run"].astype(str).str.split("/").str[0]
@@ -516,7 +566,10 @@ def main(argv=None):
         "| source | cell | run | flags |\n|---|---|---|---|\n" + "\n".join(bad) + "\n"
         + ("\n## Runs withdrawn by the manifest (in no table or figure)\n\n"
            "| source | cell | run | why |\n|---|---|---|---|\n" + "\n".join(EXCLUDED) + "\n"
-           if EXCLUDED else ""))
+           if EXCLUDED else "")
+        + ("\n## Cells the manifest drops from a source (in no table or figure)\n\n"
+           "| source | cell | runs | why |\n|---|---|---|---|\n" + "\n".join(DROPPED) + "\n"
+           if DROPPED else ""))
     (out / "tables.md").write_text(tables_md(runs, cells, manifest, base))
     written = [] if a.no_figures else figures(runs, cells, manifest, base, out)
     unplanned = sorted(set(runs.loc[runs.planned_jobs.isna(), "cell"]))

@@ -162,3 +162,58 @@ def test_completion_note_is_run_level_and_never_rounds_into_a_claim():
     assert "all" not in n and "99.0" in n and "101.0" in n
     n = build.completion_note(runs([("a", 600, 600), ("b", 1800, float("nan"))]), cells)
     assert n == " (all 1 runs complete, 1 unknown)"
+
+
+# ---- ISC'27 re-run (5 Dec 2026): engine-per-tier cells, dropped cells, filtered auxiliary files
+
+def test_engine_per_tier_and_990_cells_parse():
+    assert build.parse_cell("e1-hier90-ps-analytic-poisson3") == {
+        "exp": "e1", "topo": "hier", "agents": 90, "engine": "ps", "plane": "analytic",
+        "arrival": "poisson3", "variant": ""}
+    assert build.parse_cell("e1-hier270-sp-analytic")["engine"] == "sp"
+    assert build.parse_cell("e8-hier990-snow-linucb-shared")["agents"] == 990
+    # "sp" must not swallow the Sparrow baseline
+    assert build.parse_cell("e7-hier90-sparrow-burst")["engine"] == "sparrow"
+    assert build.parse_cell("e7-hier90-sparrow-burst")["plane"] == "baseline"
+
+
+def _runs_wide(tmp_path, name, cells):
+    p = tmp_path / f"{name}.csv"
+    rows = [{"run_dir": f"/r/{c}/run0{k}", "jobs_completed": 10} for c in cells for k in (1, 2)]
+    with open(p, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w.writeheader(); w.writerows(rows)
+    return p
+
+
+def test_drop_cells_removes_engines_and_named_cells_and_lists_them(tmp_path):
+    p = _runs_wide(tmp_path, "frozen", ["e1-hier90-snow-analytic", "e1-hier90-hybrid-analytic",
+                                   "e0-hier90-pbft-analytic", "e5-hier90-pbft-peers"])
+    build.DROPPED.clear()
+    runs = build.load_runs({"sources": [{"name": "f", "runs_wide": str(p), "drop_cells": {
+        "engines": ["snow", "hybrid"], "cells": ["e5-hier90-pbft-peers"], "why": "superseded"}}]},
+        tmp_path)
+    assert set(runs.cell) == {"e0-hier90-pbft-analytic"}
+    assert len(build.DROPPED) == 3 and all("superseded" in r and "| 2 |" in r for r in build.DROPPED)
+    build.DROPPED.clear()
+
+
+def test_drop_cells_refuses_a_cell_name_that_is_not_there(tmp_path):
+    p = _runs_wide(tmp_path, "frozen", ["e0-hier90-pbft-analytic"])
+    with pytest.raises(SystemExit):
+        build.load_runs({"sources": [{"name": "f", "runs_wide": str(p), "drop_cells": {
+            "cells": ["e5-hier90-pbft-peers"], "why": "x"}}]}, tmp_path)
+    build.DROPPED.clear()
+
+
+def test_aux_inputs_drop_superseded_engines_by_cell_or_run_label(tmp_path):
+    (tmp_path / "events.csv").write_text(
+        "cell,run,event\ne2b-hier90-snow-eps,run01,outage\ne2b-hier90-pbft-eps,run01,outage\n")
+    (tmp_path / "t6.csv").write_text("run,workflow\ne1-hier90-snow-mixed/run01,cper\n"
+                                     "e1-hier90-pbft-mixed/run01,cper\n")
+    m = {"e2_events": [{"path": "events.csv", "drop_engines": ["snow"]}],
+         "t6_per_workflow": [{"path": "t6.csv", "drop_engines": ["snow"]}, "missing.csv"]}
+    (_, ev), = build._aux(m, "e2_events", tmp_path)
+    assert list(ev.cell) == ["e2b-hier90-pbft-eps"]
+    t6 = build._aux(m, "t6_per_workflow", tmp_path)
+    assert len(t6) == 1 and list(t6[0][1].run) == ["e1-hier90-pbft-mixed/run01"]

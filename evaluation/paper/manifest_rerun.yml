@@ -1,0 +1,92 @@
+# The ISC'27 paper after the re-run (5 Dec 2026): every PBFT and baseline cell from the frozen campaign
+# (eval-freeze 0bceb349, see manifest_frozen.yml), and every cell with Snow at any tier from the re-run
+# (campaigns/isc27-rerun/isc27-rerun.yml, code 83729359: batched delegation writes, max_inflight 64).
+# The frozen Snow and Hybrid cells (limit 16, unbatched writes) and the peers regime are dropped by name
+# or engine, and validity.md lists every dropped cell.
+#
+# Frozen inputs: as manifest_frozen.yml (runs/collect-frozen, docs/results/...).
+# Re-run, on the database node:  bash evaluation/paper/collect_rerun.sh      -> /root/collect-rerun.tgz
+# Here:  scp swarm:/root/collect-rerun.tgz runs/ && tar xzf runs/collect-rerun.tgz -C runs
+#        .venv/bin/python evaluation/paper/build.py --manifest evaluation/paper/manifest_rerun.yml
+out: ../../runs/paper-rerun
+sources:
+  - name: e1-hier270
+    runs_wide: ../../runs/collect-frozen/e1-hier270/runs_wide.csv
+    campaign: ../../campaigns/frozen-0bceb349/1-e1-hier270.yml
+    drop_cells: {engines: [snow, hybrid], why: "Snow at limit 16 without batched writes; superseded by isc27-rerun"}
+  - name: e0-e1-hier30-hier90
+    runs_wide: ../../runs/collect-frozen/e0-e1-hier30-hier90/runs_wide.csv
+    campaign: ../../campaigns/frozen-0bceb349/2-e0-e1-hier30-hier90.yml
+    drop_cells: {engines: [snow, hybrid], why: "Snow at limit 16 without batched writes; superseded by isc27-rerun"}
+  - name: e2-hier90
+    runs_wide: ../../runs/collect-frozen/e2-hier90/runs_wide.csv
+    campaign: ../../campaigns/frozen-0bceb349/3-e2-hier90.yml
+    drop_cells: {engines: [snow], why: "Snow at limit 16 without batched writes; superseded by isc27-rerun"}
+  - name: e6-hier30
+    runs_wide: ../../runs/collect-frozen/e6-hier30/runs_wide.csv
+    campaign: ../../campaigns/frozen-0bceb349/4-e6-hier30.yml
+    drop_cells: {engines: [snow], why: "Snow at limit 16 without batched writes; superseded by isc27-rerun"}
+  - name: e6-hier30-mixed
+    runs_wide: ../../runs/collect-frozen/e6-hier30-mixed/runs_wide.csv
+    campaign: ../../campaigns/frozen-0bceb349/5-e6-hier30-mixed.yml
+    drop_cells: {engines: [snow], why: "Snow at limit 16 without batched writes; superseded by isc27-rerun"}
+  - name: e7-hier90-failure-swarm
+    runs_wide: ../../runs/collect-frozen/e7-hier90-failure-swarm/runs_wide.csv
+    campaign: ../../campaigns/frozen-0bceb349/6-e7-hier90-failure-swarm.yml
+    drop_cells: {engines: [snow], why: "Snow at limit 16 without batched writes; superseded by isc27-rerun"}
+    exclude_runs:
+      - cell: e7f-hier90-pbft-analytic-poisson3
+        run: run01
+        why: "outage tool read the previous cell's configs and killed 15 wrong agents; redone as e7f-pbft-run01-redo"
+  - name: e7f-pbft-run01-redo
+    as: e7-hier90-failure-swarm
+    runs_wide: ../../runs/collect-frozen/e7f-pbft-run01-redo/runs_wide.csv
+    campaign: ../../campaigns/frozen-0bceb349/6b-e7f-pbft-run01-redo.yml
+  - name: e7-hier90-failure-baselines
+    runs_wide: ../../runs/collect-frozen/e7-hier90-failure-baselines/runs_wide.csv
+    campaign: ../../campaigns/frozen-0bceb349/7-e7-hier90-failure-baselines.yml
+  - name: e7c-hier90-scheduler-outage-swarm
+    runs_wide: ../../runs/collect-frozen/e7c-hier90-scheduler-outage-swarm/runs_wide.csv
+    campaign: ../../campaigns/frozen-0bceb349/8-e7c-hier90-scheduler-outage-swarm.yml
+    drop_cells: {engines: [snow], why: "Snow at limit 16 without batched writes; superseded by isc27-rerun"}
+  - name: e7c-hier90-scheduler-outage-baselines
+    runs_wide: ../../runs/collect-frozen/e7c-hier90-scheduler-outage-baselines/runs_wide.csv
+    campaign: ../../campaigns/frozen-0bceb349/9-e7c-hier90-scheduler-outage-baselines.yml
+  - name: first-runs-21a2d9bb
+    runs_wide: ../../docs/results/first-runs-21a2d9bb/runs_wide.csv
+    campaign: ../../campaigns/first-runs-21a2d9bb.yml
+    drop_cells:
+      engines: [snow]
+      cells: [e5-hier90-pbft-peers, e5-hier270-pbft-peers]
+      why: "Snow cells superseded by isc27-rerun; the peers regime is cut from the paper (5 Dec)"
+  - name: t6-mixed-0bceb349
+    runs_wide: ../../docs/results/t6-mixed-0bceb349/runs_wide.csv
+    campaign: ../../campaigns/t6-mixed-hier90.yml
+    drop_cells: {engines: [snow], why: "Snow at limit 16 without batched writes; superseded by isc27-rerun"}
+  - name: e7-7e269138
+    runs_wide: ../../docs/results/e7-7e269138/runs_wide_e7.csv
+    campaign: ../../campaigns/e7-hier90-7e269138.yml
+  # every Snow-containing cell, plus the new P/S, S/P, Hier-270 G=3 sweep and Hier-990 cells
+  - name: isc27-rerun
+    runs_wide: ../../runs/collect-rerun/isc27-rerun/runs_wide.csv
+    campaign: ../../campaigns/isc27-rerun/isc27-rerun.yml
+e2_events:
+  - {path: ../../runs/collect-frozen/e2-hier90/events.csv, drop_engines: [snow]}
+  - ../../runs/collect-rerun/isc27-rerun/events.csv
+e3a_cells:
+  - {path: ../../runs/collect-frozen/e3a-e0-e1-hier30-hier90/cells.csv, drop_engines: [snow, hybrid]}
+  - {path: ../../runs/collect-frozen/e3a-e1-hier270/cells.csv, drop_engines: [snow, hybrid]}
+  - ../../runs/collect-rerun/e3a-isc27-rerun/cells.csv
+t6_per_workflow:
+  - {path: ../../docs/results/t6-mixed-0bceb349/t6_per_workflow.csv, drop_engines: [snow]}
+  - {path: ../../runs/collect-frozen/e6-hier30-mixed/t6_per_workflow.csv, drop_engines: [snow]}
+  - ../../runs/collect-rerun/isc27-rerun/t6_per_workflow.csv
+events_summary:
+  - {path: ../../runs/collect-frozen/e6-hier30/events_summary.csv, drop_engines: [snow]}
+  - {path: ../../runs/collect-frozen/e6-hier30-mixed/events_summary.csv, drop_engines: [snow]}
+  - {path: ../../runs/collect-frozen/e7-hier90-failure-swarm/events_summary.csv, drop_engines: [snow]}
+  - ../../runs/collect-frozen/e7f-pbft-run01-redo/events_summary.csv
+  - ../../runs/collect-frozen/e7-hier90-failure-baselines/events_summary.csv
+  - {path: ../../runs/collect-frozen/e7c-hier90-scheduler-outage-swarm/events_summary.csv, drop_engines: [snow]}
+  - ../../runs/collect-frozen/e7c-hier90-scheduler-outage-baselines/events_summary.csv
+  - ../../runs/collect-rerun/isc27-rerun/events_summary.csv
