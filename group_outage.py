@@ -114,10 +114,19 @@ def group_members(config_dir: str, group: int) -> Dict[int, str]:
     return dict(sorted(members.items()))
 
 
-def place(members: Dict[int, str], hosts: List[str], agents_per_host: int) -> Dict[int, str]:
+def place(members: Dict[int, str], hosts: List[str], agents_per_host: int,
+          config_dir: str = None) -> Dict[int, str]:
+    """Each member's host: the generator's placement.json when the configs carry one
+    (swarm/utils/placement.py), else the block layout every earlier fleet used."""
+    recorded = {}
+    if config_dir:
+        from swarm.utils import placement as placement_mod
+        data = placement_mod.load(config_dir)
+        if data is not None:
+            recorded = data["hosts"]
     out = {}
     for aid in members:
-        idx = (aid - 1) // agents_per_host
+        idx = recorded.get(aid, (aid - 1) // agents_per_host)
         if idx >= len(hosts):
             raise SystemExit(f"agent {aid} needs host #{idx + 1}; the hosts file has {len(hosts)}")
         out[aid] = hosts[idx]
@@ -211,7 +220,7 @@ def cmd_run(args) -> int:
         if any(aid > args.agents for aid in members):
             raise SystemExit(f"group {args.group} has members beyond --agents {args.agents}: "
                              f"{list(members)}")
-        return place(members, hosts, args.agents_per_host)
+        return place(members, hosts, args.agents_per_host, getattr(args, "config_dir", None))
 
     placed = _check_and_place(members) if members is not None else {}
     record = {"group": args.group, "target": args.target,

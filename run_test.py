@@ -404,6 +404,8 @@ def generate_configs(args, agent_hosts_list: list[str]) -> Path:
         # launcher's idea of the fan-out and the generated fleet's would differ.
         if getattr(args, 'groups_per_coordinator', None) is not None:
             gen_args += ["--groups-per-coordinator", str(args.groups_per_coordinator)]
+    if getattr(args, "placement", "block") != "block":
+        gen_args += ["--placement", args.placement]
     if getattr(args, "delegation_policy", None):
         gen_args += ["--delegation-policy", args.delegation_policy]
     if getattr(args, "textfile_dir", None):
@@ -478,10 +480,33 @@ def _resolve(host: str) -> str:
         return host
 
 
+def _placement_map(args) -> dict | None:
+    """The generator's recorded placement (swarm/utils/placement.py), or None for a config dir
+    that predates placement.json — those were all generated with the block layout."""
+    from swarm.utils import placement as placement_mod
+    data = placement_mod.load(str(Path(args.config_dir).absolute()))
+    if data is None:
+        return None
+    if int(data.get("agents_per_host", 0)) != int(args.agents_per_host):
+        raise SystemExit(f"{args.config_dir}/{placement_mod.PLACEMENT_FILE} was generated for "
+                         f"--agents-per-host {data.get('agents_per_host')}, this launch says "
+                         f"{args.agents_per_host}; regenerate the configs.")
+    return data
+
+
+def host_index(agent_id: int, args) -> int:
+    """The hosts-file line agent `agent_id` runs on: the generator's placement.json when there is
+    one, else block `(id - 1) // agents_per_host`."""
+    data = _placement_map(args)
+    if data is not None and agent_id in data["hosts"]:
+        return data["hosts"][agent_id]
+    return (agent_id - 1) // int(args.agents_per_host)
+
+
 def placement_host(agent_id: int, args, host_list: list[str]) -> str:
     """The host `start_agents_remote` puts agent `agent_id` on — and the one generate_configs.py
-    wrote into its config: block `(id - 1) // agents_per_host` of the hosts file."""
-    return host_list[(agent_id - 1) // int(args.agents_per_host)]
+    wrote into its config (see host_index)."""
+    return host_list[host_index(agent_id, args)]
 
 
 def check_launch_matches_configs(args, host_list: list[str]) -> None:
@@ -727,23 +752,38 @@ def start_agents_remote(args, agent_hosts_list: list[str], agent_count: int = No
     # address with nothing behind it, and the agent landed on an occupied host (code review
     # 2026-10-05 §51 — found by the launch check, which compares the two).
     ids = range(start_offset + 1, start_offset + agent_count + 1)
+    pmap = _placement_map(args)
+    spread = pmap is not None and pmap.get("mode", "block") != "block"
     ranges = []
-    for agent_id in ids:
-        host_idx = (agent_id - 1) // args.agents_per_host
-        if ranges and ranges[-1][2] == host_idx:
-            ranges[-1][1] = agent_id
-        else:
-            ranges.append([agent_id, agent_id, host_idx])
+    if spread:
+        # A host's agents are not consecutive ids here. One starter call per host, over the id
+        # span of its agents: the starter launches only the configs present in configs/, and
+        # launch_one copies just this host's. That needs a clean configs/ per host, which a
+        # dynamic addition (start_offset > 0) cannot have, so it is refused.
+        if start_offset > 0:
+            raise SystemExit("--placement spread-coordinators does not support dynamic agents")
+        by_host: dict[int, list[int]] = {}
+        for agent_id in ids:
+            by_host.setdefault(host_index(agent_id, args), []).append(agent_id)
+        ranges = [[min(v), max(v), h, v] for h, v in sorted(by_host.items())]
+    else:
+        for agent_id in ids:
+            host_idx = (agent_id - 1) // args.agents_per_host
+            if ranges and ranges[-1][2] == host_idx:
+                ranges[-1][1] = agent_id
+                ranges[-1][3].append(agent_id)
+            else:
+                ranges.append([agent_id, agent_id, host_idx, [agent_id]])
 
-    needed = ranges[-1][2] + 1 if ranges else 0
+    needed = max(r[2] for r in ranges) + 1 if ranges else 0
     if len(agent_hosts_list) < needed:
         raise ValueError(f"Need at least {needed} hosts for agents up to "
                          f"{start_offset + agent_count} with agents_per_host={args.agents_per_host}")
 
-    def launch_one(start_idx, end_idx, host_idx):
+    def launch_one(start_idx, end_idx, host_idx, host_ids):
         host = agent_hosts_list[host_idx]
         count = end_idx - start_idx + 1
-        log(f"[{host}] agents {start_idx}..{end_idx} (count={count})")
+        log(f"[{host}] agents {start_idx}..{end_idx} ({len(host_ids)} on this host)")
 
         # Prepare remote configs dir (don't wipe if this is dynamic addition)
         remote_cfg_dir = f"{args.remote_repo_dir}/configs"
@@ -753,7 +793,7 @@ def start_agents_remote(args, agent_hosts_list: list[str], agent_count: int = No
             ssh_check(host, f"mkdir -p {shlex.quote(remote_cfg_dir)}")
 
         # Copy the needed config files
-        for idx in range(start_idx, end_idx + 1):
+        for idx in host_ids:
             src = cfg_dir / f"{cfg_prefix}{idx}.yml"
             if not src.exists():
                 raise FileNotFoundError(f"Missing config file: {src}")
@@ -815,7 +855,7 @@ def start_agents_remote(args, agent_hosts_list: list[str], agent_count: int = No
     from concurrent.futures import ThreadPoolExecutor
     failures = []
     with ThreadPoolExecutor(max_workers=min(32, max(1, len(ranges)))) as pool:
-        futures = {pool.submit(launch_one, a, b, h): agent_hosts_list[h] for a, b, h in ranges}
+        futures = {pool.submit(launch_one, a, b, h, v): agent_hosts_list[h] for a, b, h, v in ranges}
         for fut, host in futures.items():
             try:
                 fut.result()
@@ -2184,6 +2224,10 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--db-host", required=True)
     ap.add_argument("--jobs-per-proposal", type=int, default=10)
     ap.add_argument("--groups", type=int, default=None)
+    ap.add_argument("--placement", choices=["block", "spread-coordinators"], default="block",
+                    help="Agent-to-host layout, remote mode (swarm/utils/placement.py). "
+                         "spread-coordinators gives each coordinator its own host, top tier "
+                         "first; block (default) is the id-block layout of every earlier run.")
     ap.add_argument("--group-size", type=int, default=None)
     ap.add_argument("--debug", action="store_true")
 

@@ -77,6 +77,7 @@ class SwarmConfigGenerator:
         db_host: str,
         enable_dtns: bool,
         agents_per_host: int = 1,
+        placement: str = "block",
         groups: Optional[int] = None,
         group_size: Optional[int] = None,
         hierarchical_level1_agent_type: str = "resource",
@@ -109,6 +110,7 @@ class SwarmConfigGenerator:
         self.db_host = db_host
         self.enable_dtns = enable_dtns
         self.agents_per_host = agents_per_host
+        self.placement = placement
 
         # grouping controls (only used for mesh/ring)
         self.req_groups = groups
@@ -1157,12 +1159,28 @@ class SwarmConfigGenerator:
                     f"with {self.agents_per_host} per host"
                 )
 
+        # Host of each agent: one function for the generator and the launcher, recorded in
+        # placement.json beside the configs (swarm/utils/placement.py).
+        from swarm.utils import placement as placement_mod
+        levels = {a: int((agent_topo.get(a) or {}).get("level", 0) or 0)
+                  for a in range(1, self.num_agents + 1)}
+        host_of = placement_mod.compute(levels, self.agents_per_host, self.placement)
+        if agent_hosts:
+            placement_mod.save(self.output_dir, host_of, self.placement, self.agents_per_host)
+            if self.placement != "block":
+                print(f"Placement {self.placement}: coordinators on hosts "
+                      f"{sorted({host_of[a] for a, l in levels.items() if l >= 1})[:12]}…")
+        elif os.path.exists(os.path.join(self.output_dir, placement_mod.PLACEMENT_FILE)):
+            # No hosts, no placement: a file left by an earlier generation would describe a
+            # fleet these configs do not.
+            os.remove(os.path.join(self.output_dir, placement_mod.PLACEMENT_FILE))
+
         dtns_written: Dict[str, List[dict]] = {}
 
         for agent_id in range(1, self.num_agents + 1):
             config = copy.deepcopy(self.base_config)
             if agent_hosts:
-                host_idx = (agent_id - 1) // self.agents_per_host
+                host_idx = host_of[agent_id]
                 host = agent_hosts[host_idx]
                 config['grpc']['host'] = host
                 # Site label parallels the hosts file (one site per host line), so all
@@ -1343,6 +1361,10 @@ if __name__ == "__main__":
                         help="Number of agents per host (for grpc.host assignment)")
 
     # NEW: grouping controls for mesh/ring
+    parser.add_argument("--placement", choices=["block", "spread-coordinators"], default="block",
+                        help="Agent-to-host layout (swarm/utils/placement.py). block: id blocks "
+                             "of --agents-per-host; spread-coordinators: one coordinator per "
+                             "host, top tier first, leaves fill the rest.")
     parser.add_argument("--groups", type=int, default=None,
                         help="Number of groups for mesh/ring (independent sub-topologies)")
     parser.add_argument("--group-size", type=int, default=None,
@@ -1470,6 +1492,7 @@ if __name__ == "__main__":
         db_host=args.database,
         enable_dtns=args.dtns,
         agents_per_host=args.agents_per_host,
+        placement=args.placement,
         groups=args.groups,
         group_size=args.group_size,
         hierarchical_level1_agent_type=args.hierarchical_level1_agent_type,
