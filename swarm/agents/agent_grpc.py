@@ -48,6 +48,32 @@ from swarm.utils.iterable_queue import IterableQueue
 from swarm.utils.yaml_strict import safe_load as yaml_safe_load_strict
 
 
+def make_redis_client(cfg: dict):
+    """The agent's Redis client (host/port and the timeout keys of its `redis` config block)."""
+    # Timeouts, so a Redis call on a dead or wedged WAN path raises instead of blocking its
+    # thread forever — and every thread waiting on a lock that thread holds. There were
+    # none; the Hier-990 top-tier stall (2026-12-05) froze a Snow driver with no error.
+    # Reads are short (the longest deliberate block is a 1 s XREAD), so 30 s is a hang,
+    # not a slow reply. Not retried on timeout: a write may have landed. redis-py 8 retries
+    # TimeoutError by default (10 tries), which would replay a timed-out INCR/RPUSH/SET, so
+    # the retry policy is given explicitly — the library's own backoff and count, on
+    # ConnectionError only (the reconnects every earlier run already had).
+    from redis.backoff import ExponentialWithJitterBackoff
+    from redis.exceptions import ConnectionError as RedisConnectionError
+    from redis.retry import Retry
+    return redis.StrictRedis(
+        host=cfg["host"],
+        port=cfg["port"],
+        decode_responses=True,
+        retry=Retry(ExponentialWithJitterBackoff(base=0.01, cap=1), 10,
+                    supported_errors=(RedisConnectionError,)),
+        socket_connect_timeout=float(cfg.get("connect_timeout_s", 5)),
+        socket_timeout=float(cfg.get("socket_timeout_s", 30)),
+        socket_keepalive=True,
+        health_check_interval=int(cfg.get("health_check_interval_s", 30)),
+    )
+
+
 class Agent(Observer):
     def __init__(self, agent_id: int, config_file: str, debug: bool = False):
         self.debug = debug
@@ -77,20 +103,7 @@ class Agent(Observer):
         self.topology = Topology(topo=self.config.get("topology", {}))
         self.logger = self._setup_logger()
 
-        # Timeouts, so a Redis call on a dead or wedged WAN path raises instead of blocking its
-        # thread forever — and every thread waiting on a lock that thread holds. There were
-        # none; the Hier-990 top-tier stall (2026-12-05) froze a Snow driver with no error.
-        # Reads are short (the longest deliberate block is a 1 s XREAD), so 30 s is a hang,
-        # not a slow reply. Not retried on timeout: a write may have landed.
-        self.redis_client = redis.StrictRedis(
-            host=self.redis_config["host"],
-            port=self.redis_config["port"],
-            decode_responses=True,
-            socket_connect_timeout=float(self.redis_config.get("connect_timeout_s", 5)),
-            socket_timeout=float(self.redis_config.get("socket_timeout_s", 30)),
-            socket_keepalive=True,
-            health_check_interval=int(self.redis_config.get("health_check_interval_s", 30)),
-        )
+        self.redis_client = make_redis_client(self.redis_config)
         self.repository = Repository(redis_client=self.redis_client)
 
         self._configure_job_execution_simulation()

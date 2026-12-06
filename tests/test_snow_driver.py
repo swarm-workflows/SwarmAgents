@@ -117,7 +117,68 @@ class TestWatchdog:
 
 
 class TestRedisTimeouts:
-    def test_the_agent_client_has_timeouts(self):
-        src = open(os.path.join(REPO, "swarm/agents/agent_grpc.py")).read()
-        assert "socket_timeout=float(self.redis_config.get(\"socket_timeout_s\", 30))" in src
-        assert "socket_connect_timeout=" in src
+    def _client(self, **extra):
+        from swarm.agents.agent_grpc import make_redis_client
+        return make_redis_client({"host": "127.0.0.1", "port": 6379, **extra})
+
+    def test_timeouts_are_set_and_configurable(self):
+        kw = self._client().connection_pool.connection_kwargs
+        assert kw["socket_timeout"] == 30.0 and kw["socket_connect_timeout"] == 5.0
+        kw = self._client(socket_timeout_s=7, connect_timeout_s=2).connection_pool.connection_kwargs
+        assert kw["socket_timeout"] == 7.0 and kw["socket_connect_timeout"] == 2.0
+
+    def test_a_timeout_is_not_retried(self):
+        """A command that times out is sent once: a retry could apply a write twice."""
+        import socket
+        import redis.exceptions as rexc
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(8)
+        port = srv.getsockname()[1]
+        received, conns = [], []
+
+        def serve():                      # handshake only; never answers a command
+            srv.settimeout(5)
+            try:
+                while True:
+                    c, _ = srv.accept()
+                    conns.append(c)
+                    c.settimeout(0.5)
+                    try:
+                        while True:
+                            data = c.recv(4096)
+                            if not data:
+                                break
+                            received.append(data)
+                            # Answer the connection handshake; leave the command unanswered.
+                            if b"HELLO" in data:
+                                c.sendall(b"%1\r\n+proto\r\n:3\r\n")
+                            n_client = data.count(b"CLIENT")
+                            if n_client:
+                                c.sendall(b"+OK\r\n" * n_client)
+                    except OSError:
+                        pass
+            except OSError:
+                pass
+        t = threading.Thread(target=serve, daemon=True)
+        t.start()
+        from swarm.agents.agent_grpc import make_redis_client
+        r = make_redis_client({"host": "127.0.0.1", "port": port, "socket_timeout_s": 0.3,
+                               "health_check_interval_s": 0})
+        try:
+            r.incr("k")
+            assert False, "expected a timeout"
+        except rexc.TimeoutError:
+            pass
+        finally:
+            srv.close()
+            for c in conns:
+                c.close()
+        sent = b"".join(received)
+        assert sent.count(b"INCR") == 1
+
+    def test_connection_errors_are_still_retried(self):
+        import redis.exceptions as rexc
+        retry = self._client().connection_pool.connection_kwargs["retry"]
+        assert rexc.ConnectionError in retry._supported_errors
+        assert rexc.TimeoutError not in retry._supported_errors
