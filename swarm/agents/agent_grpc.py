@@ -77,9 +77,20 @@ class Agent(Observer):
         self.topology = Topology(topo=self.config.get("topology", {}))
         self.logger = self._setup_logger()
 
-        self.redis_client = redis.StrictRedis(host=self.redis_config["host"],
-                                              port=self.redis_config["port"],
-                                              decode_responses=True)
+        # Timeouts, so a Redis call on a dead or wedged WAN path raises instead of blocking its
+        # thread forever — and every thread waiting on a lock that thread holds. There were
+        # none; the Hier-990 top-tier stall (2026-12-05) froze a Snow driver with no error.
+        # Reads are short (the longest deliberate block is a 1 s XREAD), so 30 s is a hang,
+        # not a slow reply. Not retried on timeout: a write may have landed.
+        self.redis_client = redis.StrictRedis(
+            host=self.redis_config["host"],
+            port=self.redis_config["port"],
+            decode_responses=True,
+            socket_connect_timeout=float(self.redis_config.get("connect_timeout_s", 5)),
+            socket_timeout=float(self.redis_config.get("socket_timeout_s", 30)),
+            socket_keepalive=True,
+            health_check_interval=int(self.redis_config.get("health_check_interval_s", 30)),
+        )
         self.repository = Repository(redis_client=self.redis_client)
 
         self._configure_job_execution_simulation()

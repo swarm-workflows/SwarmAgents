@@ -37,6 +37,8 @@ See ``docs/GOSSIP_CONSENSUS_DESIGN.md`` for the protocol description.
 from __future__ import annotations
 
 import math
+import sys
+import traceback
 import random
 import threading
 import time
@@ -284,6 +286,23 @@ class GossipConsensusEngine:
         # CAS won, object unreadable: no assignment produced. Never folded into `finalized`.
         self.finalize_lost = 0
 
+        # Finalizes (Redis CAS + object fetch + host callbacks) run on a pool of their own.
+        # They shared the send pool, so a finalize stuck on Redis held a send worker, and a
+        # burst of them queued behind best-effort queries — and when the pool refused work
+        # the decision ran inline on whichever thread asked, which could be the driver.
+        self.finalize_workers = 16
+        self._finalize_pool: Optional[ThreadPoolExecutor] = None
+        # Driver watchdog. The Hier-990 top tier once stopped ticking for good with no error
+        # logged (no rounds, no abandons, drops frozen) and nothing recorded where it stood. A
+        # stall past `driver_stall_s` now logs the driver's stack once per episode, and a
+        # driver thread that has died is restarted.
+        self.driver_stall_s = 30.0
+        self.watchdog_interval_s = 5.0
+        self._last_tick_at: Optional[float] = None
+        self._watchdog: Optional[threading.Thread] = None
+        self.driver_stalls = 0
+        self.driver_restarts = 0
+
     def _alpha_threshold(self, sample_size: int) -> int:
         """Supermajority vote count required, relative to the peers actually sampled
         this round. Basing this on the live sample (not the static k) lets small
@@ -315,6 +334,18 @@ class GossipConsensusEngine:
             # workers-only-sized backlog (256) overflowed at 288 sends/tick.
             self._send_sem = threading.BoundedSemaphore(
                 max(self.send_workers * 8, self.max_inflight * self.k))
+        if self._finalize_pool is None:
+            self._finalize_pool = ThreadPoolExecutor(
+                max_workers=max(1, int(self.finalize_workers)),
+                thread_name_prefix=f"snow-final-{self.agent_id}")
+        self._start_driver()
+        if self._watchdog is None or not self._watchdog.is_alive():
+            self._watchdog = threading.Thread(
+                target=self._watch_driver, name=f"snow-watchdog-{self.agent_id}", daemon=True)
+            self._watchdog.start()
+
+    def _start_driver(self) -> None:
+        self._last_tick_at = time.monotonic()
         self._thread = threading.Thread(
             target=self._run, name=f"snow-{self.agent_id}", daemon=True
         )
@@ -329,6 +360,10 @@ class GossipConsensusEngine:
             self._send_pool.shutdown(wait=False)
             self._send_pool = None
             self._send_sem = None
+        if self._finalize_pool is not None:
+            self._finalize_pool.shutdown(wait=False)
+            self._finalize_pool = None
+        self._watchdog = None
 
     # ---- PBFT-engine-compatible API ------------------------------------- #
 
@@ -563,12 +598,50 @@ class GossipConsensusEngine:
 
     def _run(self) -> None:
         while not self._stop.is_set():
+            self._last_tick_at = time.monotonic()
             try:
                 self._tick(self._time())
             except Exception as exc:  # pragma: no cover - defensive
                 self.host.log_warn(f"snow tick error: {exc}")
             if self._stop.wait(self.tick_interval_s):
                 return
+
+    def _watch_driver(self) -> None:
+        """Log where a stalled driver stands, once per stall, and restart a dead one."""
+        stalled = False
+        while not self._stop.wait(self.watchdog_interval_s):
+            self.check_driver()
+            stalled = self._check_stall(stalled)
+
+    def check_driver(self) -> bool:
+        """Restart the driver thread if it has exited without `stop()`. True when it did."""
+        t = self._thread
+        if self._stop.is_set() or t is None or t.is_alive():
+            return False
+        with self._stats_lock:
+            self.driver_restarts += 1
+        self.host.log_warn(f"[snow] driver thread of agent {self.agent_id} died; restarting "
+                           f"(restart #{self.driver_restarts})")
+        self._start_driver()
+        return True
+
+    def _check_stall(self, stalled: bool) -> bool:
+        last, t = self._last_tick_at, self._thread
+        if last is None or t is None or not t.is_alive():
+            return False
+        age = time.monotonic() - last
+        if age < self.driver_stall_s:
+            if stalled:
+                self.host.log_warn(f"[snow] driver of agent {self.agent_id} ticking again")
+            return False
+        if not stalled:
+            with self._stats_lock:
+                self.driver_stalls += 1
+            frame = sys._current_frames().get(t.ident)
+            stack = "".join(traceback.format_stack(frame)) if frame is not None else "(no frame)"
+            self.host.log_warn(f"[snow] driver of agent {self.agent_id} has not ticked for "
+                               f"{age:.0f}s; stack:\n{stack}")
+        return True
 
     def _tick(self, now: float) -> None:
         with self._lock:
@@ -821,16 +894,20 @@ class GossipConsensusEngine:
             # if it held nothing (stop-time review, 2026-10-16). PBFT already orders it so.
             self.incoming.remove_object(object_id=state.proposal.object_id)
 
-        pool = self._send_pool
+        pool = self._finalize_pool
         if pool is None:
+            # No pool: an engine that was never started (unit tests drive `_tick` directly).
             self._finalize_work(state, candidate, reason)
             return
         try:
-            # Bypasses the send semaphore deliberately: finalizes are the highest-value
-            # work in the engine and must not be shed like best-effort queries.
+            # Own pool, no semaphore: finalizes are the highest-value work in the engine and
+            # must not be shed like best-effort queries.
             pool.submit(self._finalize_work, state, candidate, reason)
-        except RuntimeError:  # pool shutting down
-            self._finalize_work(state, candidate, reason)
+        except RuntimeError:
+            # Pool shut down (stop() racing a decision). Never inline: the caller may be the
+            # driver, and the Redis round trips would stall every decision behind this one.
+            threading.Thread(target=self._finalize_work, args=(state, candidate, reason),
+                             name=f"snow-final-late-{self.agent_id}", daemon=True).start()
 
     def _finalize_work(self, state: _SnowState, candidate: int, reason: str) -> None:
         try:
@@ -1026,6 +1103,9 @@ class GossipConsensusEngine:
             # Decisions that left the pending set without reaching either outcome: the CAS or
             # a host callback raised.
             "finalize_errors": self.finalize_errors,
+            # Driver watchdog: stall episodes past driver_stall_s, and dead drivers restarted.
+            "driver_stalls": self.driver_stalls,
+            "driver_restarts": self.driver_restarts,
             # Decisions whose CAS succeeded but whose object could not be read, so no
             # assignment was produced. Deliberately NOT in `finalized`, and not in the
             # rounds/queries/time distributions either — those describe decisions that placed
