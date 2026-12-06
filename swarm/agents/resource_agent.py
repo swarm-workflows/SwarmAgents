@@ -184,6 +184,37 @@ DECIDED_UNPERSISTED_GRACE_DEFAULT_S = 60.0
 #: `runtime.failure_threshold_seconds` when the key is absent; equal to the shipped config.
 FAILURE_THRESHOLD_DEFAULT_S = 60
 
+def resolve_snow_config(consensus_cfg: dict, level: int) -> dict:
+    """The `consensus.snow` block for an agent at topology `level`, with per-tier overrides.
+
+    `consensus.snow_tiers` may hold `level0` (leaf groups), `coordinator` (every level >= 1)
+    and `level<N>` (one level) blocks; each is merged over `consensus.snow`, the more
+    specific last: snow < level0|coordinator < level<N>. A Snow parameter suits a group size
+    (k only samples when the group has more than k peers), and the tiers of a hierarchy have
+    different sizes. Unknown keys, in the tier blocks or in `snow_tiers` itself, are refused
+    rather than ignored: a misspelt override would otherwise run the defaults unnoticed.
+    """
+    base = dict(consensus_cfg.get("snow") or {})
+    tiers = consensus_cfg.get("snow_tiers") or {}
+    if not isinstance(tiers, dict):
+        raise ValueError("consensus.snow_tiers must be a mapping")
+    for name in tiers:
+        if name not in ("level0", "coordinator") and not (
+                name.startswith("level") and name[5:].isdigit()):
+            raise ValueError(f"consensus.snow_tiers.{name}: expected level0, coordinator "
+                             f"or level<N>")
+    order = ["level0" if level == 0 else "coordinator", f"level{level}"]
+    for name in order:
+        block = tiers.get(name)
+        if not block:
+            continue
+        unknown = sorted(set(block) - set(SNOW_DEFAULTS))
+        if unknown:
+            raise ValueError(f"consensus.snow_tiers.{name}: unknown key(s) {unknown}")
+        base.update(block)
+    return base
+
+
 class _HostAdapter(ConsensusHost):
     def __init__(self, agent: "ResourceAgent"):
         self.agent = agent
@@ -575,7 +606,7 @@ class ResourceAgent(Agent):
                     "silently, so a cell labelled Snow or Hybrid in the results table could "
                     "have been PBFT throughout, and nothing in the run would say so.")
             if engine_name == "snow":
-                snow_cfg = consensus_cfg.get("snow", {})
+                snow_cfg = resolve_snow_config(consensus_cfg, int(self.topology.level))
 
                 def snow_get(key):
                     return snow_cfg.get(key, SNOW_DEFAULTS[key])
@@ -595,6 +626,7 @@ class ResourceAgent(Agent):
                     send_timeout_s=float(snow_get("send_timeout_ms")) / 1000.0,
                     max_inflight=int(snow_get("max_inflight")),
                     tie_tolerance=float(snow_get("tie_tolerance")),
+                    beta_full_coverage=int(snow_get("beta_full_coverage") or 0),
                 )
             return ConsensusEngine(agent_id, host, transport, router=router,
                                    counter_margin=resolve_pbft_counter_margin(consensus_cfg))
@@ -619,8 +651,16 @@ class ResourceAgent(Agent):
 
         self.engine = _make_engine(resolved)
         self.consensus_protocol = resolved
+        snow_params = ""
+        if resolved == "snow":
+            e = self.engine
+            snow_params = (f" k={e.k} alpha={e.alpha} beta={e.beta} "
+                           f"beta_full_coverage={e.beta_full_coverage} "
+                           f"round_timeout_ms={int(round(e.round_timeout_s * 1000))} "
+                           f"max_inflight={e.max_inflight}")
         self.logger.info(
             f"[consensus] protocol={protocol} level={self.topology.level} -> engine={resolved}"
+            f"{snow_params}"
         )
 
         # Site/locality label (e.g. FABRIC site) for topology-aware Snow sampling.

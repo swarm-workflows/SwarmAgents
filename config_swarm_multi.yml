@@ -292,6 +292,16 @@ consensus:
                              # Hier-270 burst p95 130 s at 16 vs 7.9 s at 64, ISC'27 ablation)
                              # send demand to what the pool can drain (prevents congestion
                              # collapse under delegation bursts)
+    beta_full_coverage: 0    # β for a decision whose every round queried ALL live peers, i.e. a
+                             # group of k+1 agents or fewer: no sampling error, so a large β buys
+                             # nothing there. 0 = off (beta everywhere). Exactly-once does not
+                             # depend on β; the Redis claim guarantees it.
+  # Per-tier overrides of any `snow` key, merged over `snow`: level0 (leaf groups), coordinator
+  # (every level >= 1), level<N> (one level; most specific). k only samples when a group has
+  # more than k peers, and the tiers of a hierarchy differ in size. Unknown keys are refused.
+  # snow_tiers:
+  #   level0: {beta_full_coverage: 3}
+  #   coordinator: {beta_full_coverage: 3}
 
 # Failure detection — Phase 1 of the gossip-consensus migration (see
 # docs/GOSSIP_CONSENSUS_DESIGN.md). With `protocol: swim`, the SWIM membership

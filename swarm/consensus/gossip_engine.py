@@ -44,7 +44,7 @@ import uuid
 from collections import Counter, OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional, Protocol
+from typing import Callable, Dict, List, Optional, Protocol, Tuple
 
 from swarm.consensus.interfaces import ConsensusHost, TopologyRouter
 from swarm.consensus.messages.proposal_info import ProposalContainer, ProposalInfo
@@ -100,6 +100,9 @@ class _SnowState:
     # Set once a peer's "already decided" hint for this job proved stale (no claim in Redis):
     # from then on such a response is an ordinary vote, never a shortcut (§8).
     ignore_decided_hints: bool = False
+    # True while every round of this instance has queried all live peers (see
+    # `beta_full_coverage`); one sampled round makes it False for good.
+    full_coverage: bool = True
     # The election this instance belongs to (`GossipConsensusEngine._generation`). An
     # instance from an earlier generation — its job was reset after it started — may neither
     # finalize nor be re-opened: it would claim, or re-insert, a decision for an election that
@@ -140,6 +143,10 @@ SNOW_DEFAULTS = {
     "send_timeout_ms": 300,
     "max_inflight": 64,
     "tie_tolerance": 0.05,
+    # β for a decision whose every round queried ALL live peers (group of k+1 or fewer agents).
+    # Such a round has no sampling error, so the safety argument for a large β does not apply;
+    # 0 = off (use `beta` everywhere). Exactly-once never depends on β (the Redis claim does).
+    "beta_full_coverage": 0,
 }
 
 
@@ -175,6 +182,7 @@ class GossipConsensusEngine:
         send_timeout_s: float = SNOW_DEFAULTS["send_timeout_ms"] / 1000.0,
         max_inflight: int = SNOW_DEFAULTS["max_inflight"],
         tie_tolerance: float = SNOW_DEFAULTS["tie_tolerance"],
+        beta_full_coverage: int = SNOW_DEFAULTS["beta_full_coverage"],
         # Monotonic by default (§38): every use is a duration or a deadline inside this process,
         # and a stepped wall clock moved round deadlines and finalize latencies.
         time_fn: Callable[[], float] = time.monotonic,
@@ -186,6 +194,8 @@ class GossipConsensusEngine:
         self.k = int(k)
         self.alpha = float(alpha)
         self.beta = int(beta)
+        # 0 (or less) disables it; otherwise at least 1.
+        self.beta_full_coverage = max(0, int(beta_full_coverage or 0))
         self.max_rounds = int(max_rounds)
         self.round_timeout_s = float(round_timeout_s)
         self.tick_interval_s = float(tick_interval_s)
@@ -210,6 +220,8 @@ class GossipConsensusEngine:
         self._send_pool: Optional[ThreadPoolExecutor] = None
         self._send_sem: Optional[threading.BoundedSemaphore] = None
         self.sends_dropped = 0
+        # Decisions committed under `beta_full_coverage` (audit: shows the setting took effect).
+        self.full_coverage_commits = 0
         self.cancelled_count = 0   # instances dropped because their election was reset
         # object_id -> election generation, bumped by forget_decision. Only reset objects
         # appear, so it stays small; bounded anyway (oldest first) like `conflicts`.
@@ -602,7 +614,7 @@ class GossipConsensusEngine:
         Per-(job, peer) sends measured ~2,900/s at a 10-coordinator tier (~5x the pool
         drain rate) once the data-layer fixes let proposals arrive full-rate; batching
         makes wire demand proportional to peer count, not in-flight decisions."""
-        peers = self._pick_query_peers(exclude=self.agent_id)
+        peers, full = self._pick_query_peers_cov(exclude=self.agent_id)
         if not peers:
             # No peers yet — degenerate single-node case: claim immediately.
             self._finalize(state, self.agent_id, reason="single-node")
@@ -614,6 +626,7 @@ class GossipConsensusEngine:
                 state.preferred_cost = own_now
                 state.cost_of[self.agent_id] = own_now
             state.pending_query_id = query_id
+            state.full_coverage = state.full_coverage and full
             state.recent_query_ids.append(query_id)
             state.pending_responses = []
             state.round_deadline = now + self.round_timeout_s
@@ -745,12 +758,22 @@ class GossipConsensusEngine:
                     for r in responses]
                 self._bump_conflict(state.proposal.object_id)
 
-            ready_to_commit = state.confidence >= self.beta
+            needed_beta = self._beta_for(state)
+            ready_to_commit = state.confidence >= needed_beta
+            if ready_to_commit and needed_beta != self.beta:
+                with self._stats_lock:
+                    self.full_coverage_commits += 1
 
         if ready_to_commit:
             self._finalize(state, state.preferred, reason=f"beta@round={state.round_no}")
         else:
             self._maybe_abort_or_continue(state, now)
+
+    def _beta_for(self, state: _SnowState) -> int:
+        """`beta_full_coverage` when it is set and no round of `state` sampled; else `beta`."""
+        if self.beta_full_coverage > 0 and state.full_coverage:
+            return self.beta_full_coverage
+        return self.beta
 
     def _maybe_abort_or_continue(self, state: _SnowState, now: float) -> None:
         if state.round_no >= self.max_rounds:
@@ -1008,6 +1031,7 @@ class GossipConsensusEngine:
             # Instances dropped because the agent reset their election (forget_decision) —
             # neither a decision nor an abandonment; the reset's new instance is counted anew.
             "cancelled": self.cancelled_count,
+            "full_coverage_commits": self.full_coverage_commits,
             "conflict_rounds": sum(self.conflicts.values()),
             "conflict_objects": len(self.conflicts),
         }
@@ -1019,14 +1043,21 @@ class GossipConsensusEngine:
     # ---- Helpers --------------------------------------------------------- #
 
     def _pick_query_peers(self, exclude: int) -> List[int]:
+        return self._pick_query_peers_cov(exclude)[0]
+
+    def _pick_query_peers_cov(self, exclude: int) -> Tuple[List[int], bool]:
+        """The round's peers, and whether they are every live peer (no sampling)."""
         try:
             pool = [int(p) for p in self.host.live_peer_ids() if int(p) != exclude]
         except Exception:
             pool = []
         if not pool:
-            return []
+            return [], True
         if len(pool) <= self.k:
-            return pool
+            return pool, True
+        return self._sample_peers(pool), False
+
+    def _sample_peers(self, pool: List[int]) -> List[int]:
         # Uniform sampling unless topology-aware sampling is enabled AND site info exists.
         if self.local_sample_frac >= 1.0:
             return random.sample(pool, self.k)
