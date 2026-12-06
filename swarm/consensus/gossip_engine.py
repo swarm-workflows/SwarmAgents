@@ -678,6 +678,10 @@ class GossipConsensusEngine:
                 # Count only queries actually dispatched: a dropped batch will never be
                 # answered, and waiting on it burns the full round_timeout every round.
                 state.queried = dispatched
+                if 0 < dispatched < len(peers):
+                    # Part of the group never got this round's query: the round heard from a
+                    # subset, i.e. it sampled, so the decision is held to `beta`.
+                    state.full_coverage = False
                 if dispatched == 0:
                     # Pool fully saturated. Retry AFTER a full round_timeout — retrying
                     # on the next 50ms tick multiplied send demand ~20x and congestion-

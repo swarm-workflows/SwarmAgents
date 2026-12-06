@@ -118,3 +118,28 @@ class TestResolveSnowConfig:
         src = open(os.path.join(REPO, "swarm/agents/resource_agent.py")).read()
         assert "resolve_snow_config(consensus_cfg, int(self.topology.level))" in src
         assert 'beta_full_coverage=int(snow_get("beta_full_coverage") or 0)' in src
+
+
+class TestDroppedQueries:
+    def test_a_round_whose_queries_were_partly_dropped_is_not_full_coverage(self):
+        eng, host, transport, cas = _engine(peers=(2, 3, 4), k=3, beta=2, beta_full_coverage=1)
+        real = eng._safe_send
+        eng._safe_send = lambda dest, payload: False if dest == 4 else real(dest, payload)
+        _round(eng, transport)                          # peers 2 and 3 answer; 4 never asked
+        assert cas.get("job-1") is None                 # held to beta=2, not committed at 1
+        assert eng._states["job-1"].full_coverage is False
+        eng._safe_send = real
+        _round(eng, transport)
+        assert cas.get("job-1") == 1
+        assert eng.full_coverage_commits == 0
+
+    def test_a_round_that_never_left_does_not_spoil_coverage(self):
+        eng, host, transport, cas = _engine(peers=(2, 3, 4), k=3, beta=2, beta_full_coverage=1)
+        real = eng._safe_send
+        eng._safe_send = lambda dest, payload: False     # pool saturated: nothing dispatched
+        eng._tick(now=0.0)
+        assert eng._states["job-1"].full_coverage is True
+        eng._safe_send = real
+        eng._states["job-1"].round_deadline = 0.0        # past the backoff
+        _round(eng, transport)
+        assert cas.get("job-1") == 1 and eng.full_coverage_commits == 1
