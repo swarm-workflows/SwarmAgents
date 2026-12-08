@@ -1,0 +1,11 @@
+# F5 (re-adoption after a group's outage and rejoin, E3b) for the ISC'27 paper, 8 Dec 2026.
+# PBFT: frozen e2b-hier90-pbft-* (5 runs). Snow: e2b-hier90-snow-* from runs/campaign-isc27-beta (3 runs).
+# events_f5.csv = PBFT rows of runs/collect-frozen/e2-hier90/events.csv + the Snow rows of
+# docs/results/e2-c9c980b8/timecourse.py run on the db node over the beta e2a/e2b cells (/root/tc-e3).
+#   .venv/bin/python evaluation/paper/build.py --manifest evaluation/paper/manifest_f5.yml
+out: ../../runs/paper-f5
+e2_events: ../../runs/collect-beta/e3/events_f5.csv
+sources:
+  - name: e3-snow
+    runs_wide: ../../runs/collect-beta/e3/runs_wide.csv
+    campaign: ../../campaigns/isc27-rerun/isc27-beta.yml

@@ -309,20 +309,19 @@ def figures(runs, cells, manifest, base, out) -> list[str]:
     flat = burst[(burst.topo == "mesh") & burst.plane.isin(["analytic"])]
     hier = burst[(burst.topo == "hier") & (burst.plane == "analytic") & burst.exp.isin(["e0", "e1", "e8"])]
 
-    # F1 — collapse and repair on the flat ladder (completion), and what the hierarchy that never
-    # collapses costs instead (arrival→assigned p95, the latency the livelock and "bounded latency
-    # price" definitions use). Two panels, each with its own y-axis — never one dual-axis plot.
-    # The hierarchy's completion is printed in the panel title so the 100 % is not lost.
-    if not flat.empty or not hier.empty:
-        fig, axes = plt.subplots(1, 2, figsize=(7, 2.6), layout="constrained")
-        _ladder(axes[0], flat, "completion_pct", "jobs completed (%)", ["pbft", "snow"])
-        axes[0].set_title("flat mesh: completion", fontsize=8)
-        axes[0].set_ylim(0, 105)
-        # same engine at every tier (P/P against S/S); the per-tier mixes are Table tab:tier and F2
-        _ladder(axes[1], hier, "sched_latency_p95", "arrival→assigned p95 (s)", ["pbft", "snow", "hybrid"])
-        axes[1].set_title(f"hierarchy: scheduling latency{completion_note(runs, hier)}", fontsize=8)
-        axes[1].set_ylim(bottom=0)
-        _fig_legend(fig, axes)
+    # F1 — the flat ladder only: throughput per engine over group size (the hierarchy's numbers are
+    # Table tab:tier, so a hierarchy panel would repeat them). Completion below 100 % is printed at
+    # the point it belongs to, so the unfinished jobs are not lost.
+    if not flat.empty:
+        fig, ax = plt.subplots(1, 1, figsize=(3.5, 2.3), layout="constrained")
+        _ladder(ax, flat, "throughput_jobs_per_s", "throughput (jobs/s)", ["pbft", "snow"])
+        ax.set_ylim(bottom=0)
+        for _, c in flat.iterrows():
+            pct = c.get("completion_pct")
+            if pd.notna(pct) and pct < 99.95:
+                ax.annotate(f"{pct:.0f}% done", (c.agents, c.throughput_jobs_per_s), xytext=(0, 7),
+                            textcoords="offset points", ha="center", fontsize=7, color="#2b2b28")
+        ax.legend(fontsize=7, frameon=False, loc="center right")
         _save(fig, out, "F1_completion", written)
         plt.close(fig)
 
@@ -383,9 +382,11 @@ def figures(runs, cells, manifest, base, out) -> list[str]:
         if "regret_mean" in cells else cells.iloc[0:0]
     if not e2.empty:
         sizes = sorted(e2.agents.dropna().unique())
-        fig, axes = plt.subplots(1, len(sizes), figsize=(4.6 * len(sizes), 2.4), squeeze=False,
-                                 layout="constrained")
-        for ax, n in zip(axes[0], sizes):
+        # One column wide; each panel's width follows its number of policies, one shared y axis.
+        npol = [sum(p in set(e2[e2.agents == n].plane) for p in POLICY_ORDER) for n in sizes]
+        fig, axes = plt.subplots(1, len(sizes), figsize=(3.5, 2.1), squeeze=False, sharey=True,
+                                 layout="constrained", gridspec_kw={"width_ratios": npol})
+        for j, (ax, n) in enumerate(zip(axes[0], sizes)):
             d_n = e2[e2.agents == n]
             pols = [p for p in POLICY_ORDER if p in set(d_n.plane)]
             engines = [e for e in ENTITY_STYLE if e in set(d_n.engine)]
@@ -394,12 +395,16 @@ def figures(runs, cells, manifest, base, out) -> list[str]:
                 d = d_n[d_n.engine == e].set_index("plane").reindex(pols)
                 color, _, label = ENTITY_STYLE[e]
                 ax.bar(np.arange(len(pols)) + i * width, d.regret_mean, width * 0.92,
-                       yerr=d.regret_mean_sd, color=color, label=label, capsize=2)
+                       yerr=d.regret_mean_sd, color=color, label=label, capsize=1.5,
+                       error_kw={"elinewidth": 0.8})
             ax.set_xticks(np.arange(len(pols)) + width * (len(engines) - 1) / 2,
-                          [POLICY_LABEL.get(p, p) for p in pols], rotation=25, ha="right", fontsize=7)
-            ax.set_ylabel("regret vs oracle (mean)")
+                          [POLICY_LABEL.get(p, p) for p in pols], rotation=40, ha="right", fontsize=6,
+                          rotation_mode="anchor")
+            ax.tick_params(axis="y", labelsize=6.5)
+            if j == 0:
+                ax.set_ylabel("mean regret vs oracle", fontsize=7)
             ax.set_ylim(bottom=0)
-            ax.set_title(f"Hier-{int(n)}", fontsize=8)
+            ax.set_title(f"Hier-{int(n)}", fontsize=7)
         _fig_legend(fig, axes[0])
         _save(fig, out, "F4_regret", written)
         plt.close(fig)

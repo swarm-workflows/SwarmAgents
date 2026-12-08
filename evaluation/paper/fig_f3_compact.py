@@ -1,4 +1,4 @@
-"""F3 (coordinator decision time by RTT bin) as a single-column figure: Hier-90 and Hier-270 only.
+"""F3 (coordinator selection time by RTT bin) as a single-column figure: Hier-90 and Hier-270 only.
 
     .venv/bin/python evaluation/paper/fig_f3_compact.py runs/paper-frozen <out-dir>
 
@@ -33,6 +33,6 @@ for ax, n in zip(axes, [90, 270]):
         print(n, e, [round(float(x), 2) for x in de["l1_p50"]])
     ax.set_xticks(np.arange(4) + width * (len(engines) - 1) / 2, ["LAN", "region.", "contin.", "transatl."], fontsize=6)
     ax.set_ylim(bottom=0); ax.set_title(f"Hier-{n}", fontsize=8)
-axes[0].set_ylabel("coord. decision p50 (s)")
+axes[0].set_ylabel("selection time p50 (s)")
 B._fig_legend(fig, axes)
 written = []; B._save(fig, out, "F3_rtt_bins_compact", written); plt.close(fig)

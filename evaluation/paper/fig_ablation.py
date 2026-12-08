@@ -61,7 +61,7 @@ axes[0].set_title("flat mesh", fontsize=8)
 B._ladder(axes[1], hier, "consensus_msgs_per_job", "consensus msgs / job", ["pbft", "snow", "hybrid"])
 hollow(axes[1], 270, snow64, "consensus_msgs_per_job", SNOW, "s", L64)
 axes[1].set_title("hierarchy", fontsize=8)
-B._ladder(axes[2], hier, "l1_selection_p95", "coordinator decision p95 (s)", ["pbft", "snow", "hybrid"])
+B._ladder(axes[2], hier, "l1_selection_p95", "selection time p95 (s)", ["pbft", "snow", "hybrid"])
 hollow(axes[2], 270, snow64, "l1_selection_p95", SNOW, "s", L64)
 axes[2].set_title("hierarchy, coordinator tier", fontsize=8)
 for a in axes[1:]:

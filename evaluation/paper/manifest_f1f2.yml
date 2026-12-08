@@ -1,0 +1,35 @@
+# F1 (flat-mesh completion; hierarchy p95, P/P against S/S) and F2 (consensus messages per job,
+# coordinator decision p95) for the ISC'27 paper, 8 Dec 2026.
+# PBFT: frozen-0bceb349 hierarchy cells (5 runs) and the first-runs-21a2d9bb mesh cells.
+# Snow S/S, S/P, P/S at Hier-90, S/S and S/P at Hier-270, Mesh: runs/campaign-isc27-beta (beta_full_coverage 2,
+# 3 runs; collected on the db node into /root/collect-rq12, run_dir rewritten to cell/runNN).
+# P/S at Hier-270: runs/campaign-isc27-rerun (its 27-coordinator tier samples, so beta is unchanged).
+# Hier-990 is added when RQ4 lands.
+#   .venv/bin/python evaluation/paper/build.py --manifest evaluation/paper/manifest_f1f2.yml
+out: ../../runs/paper-f1f2
+sources:
+  - name: e1-hier270
+    runs_wide: ../../runs/collect-frozen/e1-hier270/runs_wide.csv
+    campaign: ../../campaigns/frozen-0bceb349/1-e1-hier270.yml
+    drop_cells: {engines: [snow, hybrid], why: "Snow at limit 16; superseded by isc27-beta"}
+  - name: e0-e1-hier30-hier90
+    runs_wide: ../../runs/collect-frozen/e0-e1-hier30-hier90/runs_wide.csv
+    campaign: ../../campaigns/frozen-0bceb349/2-e0-e1-hier30-hier90.yml
+    drop_cells: {engines: [snow, hybrid], why: "Snow at limit 16; superseded by isc27-beta"}
+  - name: first-runs-21a2d9bb
+    runs_wide: ../../docs/results/first-runs-21a2d9bb/runs_wide.csv
+    campaign: ../../campaigns/first-runs-21a2d9bb.yml
+    drop_cells:
+      engines: [snow]
+      cells: [e5-hier90-pbft-peers, e5-hier270-pbft-peers, e5-hier90-pbft-gossipoff]
+      why: "Snow cells superseded by isc27-beta; peers regime cut; gossip-off is not a figure cell"
+  - name: isc27-rerun
+    runs_wide: ../../runs/collect-rerun/isc27-rerun/runs_wide.csv
+    campaign: ../../campaigns/isc27-rerun/isc27-rerun.yml
+    drop_cells:
+      cells: [e1-hier270-snow-analytic, e1-hier270-snow-analytic-poisson7, e1-hier270-sp-analytic, e1-hier270-sp-analytic-poisson7, e1-hier90-ps-analytic, e1-hier90-ps-analytic-poisson3, e1-hier90-snow-analytic, e1-hier90-snow-analytic-poisson3, e1-hier90-sp-analytic, e1-hier90-sp-analytic-poisson3, e8-hier990-pbft-analytic, e8-hier990-snow-analytic]
+      why: "superseded by isc27-beta (beta 2); 990 smoke is not reportable"
+  - name: isc27-beta-rq12
+    runs_wide: ../../runs/collect-beta/rq12/runs_wide.csv
+    campaign: ../../campaigns/isc27-rerun/isc27-beta.yml
+    drop_cells: {cells: [e5-hier90-snow-gossipoff], why: "not a figure cell"}

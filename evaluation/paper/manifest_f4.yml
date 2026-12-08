@@ -1,0 +1,22 @@
+# F4 (delegation regret by policy, PBFT and Snow, Hier-90 and Hier-270) for the ISC'27 paper, 7 Dec 2026.
+# PBFT Hier-90: the frozen e2-hier90 cells (5 runs). PBFT Hier-270: e2-hier270-pbft-* from
+# runs/campaign-isc27-rerun (3 runs). Snow: e2-hier{90,270}-snow-* from runs/campaign-isc27-beta
+# (beta_full_coverage 2, 3 runs). The beta-run collections were made on the database node with
+#   python3.11 evaluation/collect.py --root <copy of the cell dirs> --out /root/collect-<name>
+# and copied to runs/collect-beta/<name>/runs_wide.csv.
+#   .venv/bin/python evaluation/paper/build.py --manifest evaluation/paper/manifest_f4.yml
+out: ../../runs/paper-f4
+sources:
+  - name: e2-hier90
+    runs_wide: ../../runs/collect-frozen/e2-hier90/runs_wide.csv
+    campaign: ../../campaigns/frozen-0bceb349/3-e2-hier90.yml
+    drop_cells: {engines: [snow], why: "Snow at limit 16 without batched writes; superseded by isc27-beta"}
+  - name: e2-hier270-pbft
+    runs_wide: ../../runs/collect-beta/e2-hier270-pbft/runs_wide.csv
+    campaign: ../../campaigns/isc27-rerun/isc27-rerun.yml
+  - name: e2-hier90-snow
+    runs_wide: ../../runs/collect-beta/e2-hier90-snow/runs_wide.csv
+    campaign: ../../campaigns/isc27-rerun/isc27-beta.yml
+  - name: e2-hier270-snow
+    runs_wide: ../../runs/collect-beta/e2-hier270-snow/runs_wide.csv
+    campaign: ../../campaigns/isc27-rerun/isc27-beta.yml
