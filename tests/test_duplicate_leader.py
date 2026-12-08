@@ -99,3 +99,26 @@ def test_concurrent_elections_select_exactly_once():
     for t in threads:
         t.join()
     assert a.select_job.call_count == 1
+
+
+def test_a_job_already_executed_here_is_never_selected_again():
+    """Hier-270 S/S, 2026-12-08: job 2295 completed on agent 125, left both dedupe sets,
+    re-entered the pending queue, and the claim sweep re-elected and re-ran it."""
+    a = _agent()
+    a.metrics = MagicMock()
+    a.metrics.executed_jobs = ["31"]
+    host = _HostAdapter(a)
+    host.on_leader_elected(_job(), "adopted-claim")
+    assert a.select_job.call_count == 0
+    assert a.duplicate_leader_refusals == 1
+    assert a.executed_reelections_refused == 1
+
+
+def test_a_refused_start_does_not_block_a_later_election():
+    """A refusal is removed from executed_jobs, so the job can still be elected and run."""
+    a = _agent()
+    a.metrics = MagicMock()
+    a.metrics.executed_jobs = []
+    host = _HostAdapter(a)
+    host.on_leader_elected(_job(), "p1")
+    assert a.select_job.call_count == 1

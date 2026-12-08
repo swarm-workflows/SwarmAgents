@@ -400,8 +400,8 @@ class _HostAdapter(ConsensusHost):
         # job genuinely re-elected after one still passes.
         if not self.agent._claim_decision(obj.object_id):
             self.agent.logger.warning(
-                f"[LEADER_DUP] {obj.object_id} was already decided here ({proposal_id}); "
-                f"not selecting it a second time")
+                f"[LEADER_DUP] {obj.object_id} was already decided or executed here "
+                f"({proposal_id}); not selecting it a second time")
             self.agent.duplicate_leader_refusals = (
                 getattr(self.agent, "duplicate_leader_refusals", 0) + 1)
             return
@@ -4011,6 +4011,7 @@ class ResourceAgent(Agent):
             # Leader elections refused because the job was already decided here — each one a
             # double execution prevented (see _HostAdapter.on_leader_elected).
             "duplicate_leader_refusals": int(getattr(self, "duplicate_leader_refusals", 0)),
+            "executed_reelections_refused": int(getattr(self, "executed_reelections_refused", 0)),
             # Elections this agent won that the job record had already given to another agent
             # (select_job's precondition) — each one a double execution prevented. PBFT only.
             "lost_leader_races": int(getattr(self, "lost_leader_races", 0)),
@@ -4253,9 +4254,21 @@ class ResourceAgent(Agent):
 
     def _claim_decision(self, job_id: str) -> bool:
         """Record *job_id* as decided here unless it already is; True only for the first
-        caller. The one gate every path that would SELECT a job as leader goes through."""
+        caller. The one gate every path that would SELECT a job as leader goes through.
+
+        A job this agent has already executed is refused too, whatever the dedupe sets say.
+        Hier-270 S/S, 2026-12-08: job 2295 completed on agent 125, left both sets, and 1.3 s
+        later re-entered the pending queue with no reset logged; the claim sweep read the
+        claim (still naming 125) and ran it again, and Snow's own finalize would have done the
+        same 30 ms later. Agreement was intact; the second run was not. A refused start is
+        removed from `executed_jobs` (`_after_execution`), so a job that never ran still passes."""
         with self.completed_lock:
             if job_id in self._decided_jobs or job_id in self.completed_jobs_set:
+                return False
+            metrics = getattr(self, "metrics", None)
+            if metrics is not None and job_id in getattr(metrics, "executed_jobs", ()):
+                self.executed_reelections_refused = (
+                    getattr(self, "executed_reelections_refused", 0) + 1)
                 return False
             self._decided_jobs[job_id] = time.time()
             return True
