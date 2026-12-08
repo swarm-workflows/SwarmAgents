@@ -1,10 +1,12 @@
 """A coordinator whose first child reports all-zero capacities must still build its info.
 
-`Capacities.to_dict()` returns None when every field is zero, and at three tiers a
-mid-tier coordinator that leads no group reports exactly that. `_generate_agent_info`
-used `Capacities(**child.capacities.to_dict())` for the first child, which raised
-TypeError in the periodic update and in shutdown, so a top-tier coordinator published
-stale state all run and never wrote its metrics (Hier-990, 8 Dec 2026).
+`Capacities.to_dict()` returns None when every field is zero, which is what a
+coordinator child reports before its own children have registered (start-up) and
+after they have stopped (shutdown). `_generate_agent_info` used
+`Capacities(**child.capacities.to_dict())` for the first child, which raised TypeError:
+in the first Hier-990 run 9 of 22 top-tier coordinators failed their periodic update
+for the first seconds after launch, and agent 990 failed in shutdown and never wrote
+its metrics (metrics_shortfall, 8 Dec 2026).
 """
 import os
 import sys

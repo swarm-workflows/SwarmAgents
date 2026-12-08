@@ -2764,7 +2764,8 @@ class ResourceAgent(Agent):
                 # Compute element-wise maximum capacity across children
                 if max_child_capacity is None:
                     # to_dict() returns None when every field is zero, which is what a
-                    # mid-tier coordinator that leads no group reports at three tiers
+                    # coordinator child reports before its own children have registered
+                    # (start-up) and after they have stopped (shutdown)
                     max_child_capacity = Capacities(**(child.capacities.to_dict() or {}))
                 else:
                     for field in ['cpu', 'core', 'gpu', 'ram', 'disk', 'bw', 'burst_size', 'unit', 'mtu', 'qubits']:
