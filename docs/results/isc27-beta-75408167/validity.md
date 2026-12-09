@@ -1,6 +1,6 @@
 # Validity, per run (written by agg.py)
 
-174 runs in 58 cells; 10 runs flagged. Every run completed every declared job and none executed a job twice unless listed with that flag below. Dropped sends and restarts are reported, not errors.
+174 runs in 58 cells; 10 runs flagged. Completion is measured against the jobs the run saw (`completion_pct_of_seen`; the declared job count is not recorded per run), and a job counts as completed when it finished, whatever its exit status: injected failures (`exit_failures`) are not flagged here. Within that definition, every run completed every job it saw and none executed a job twice unless listed with that flag below. A job retired by the leaves as infeasible is not counted as completed (job 3067 in e8-hier990-snow-linucb-shared/run02, see README.md). Dropped sends and restarts are reported, not errors.
 
 | source | cell | run | flags |
 |---|---|---|---|

@@ -91,8 +91,14 @@ def main():
     with open(os.path.join(HERE, "validity.md"), "w") as fh:
         fh.write("# Validity, per run (written by agg.py)\n\n")
         fh.write(f"{len(rows)} runs in {len(by_cell)} cells; {len(flagged)} runs flagged. "
-                 "Every run completed every declared job and none executed a job twice unless "
-                 "listed with that flag below. Dropped sends and restarts are reported, not errors.\n\n")
+                 "Completion is measured against the jobs the run saw (`completion_pct_of_seen`; the "
+                 "declared job count is not recorded per run), and a job counts as completed when it "
+                 "finished, whatever its exit status: injected failures (`exit_failures`) are not "
+                 "flagged here. Within that definition, every run completed every job it saw and none "
+                 "executed a job twice unless listed with that flag below. A job retired by the leaves "
+                 "as infeasible is not counted as completed (job 3067 in "
+                 "e8-hier990-snow-linucb-shared/run02, see README.md). Dropped sends and restarts are "
+                 "reported, not errors.\n\n")
         fh.write("| source | cell | run | flags |\n|---|---|---|---|\n")
         for f in flagged:
             fh.write("| " + " | ".join(f) + " |\n")
