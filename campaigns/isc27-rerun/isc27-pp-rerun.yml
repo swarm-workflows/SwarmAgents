@@ -41,3 +41,30 @@ cells:
   timeout_s: 10800
   args: {agents: 270, agents-per-host: 3, jobs: 5400, pegasus-jobs-dir: /root/workloads/jobs_5400, runtime: 5400,
          base-config: campaigns/config_pbft_hier270.yml, arrival: poisson, arrival-rate: 7.0}
+# The other PBFT cells behind paper numbers that were measured in November, on the current code.
+- name: e0-hier30-pbft-analytic
+  timeout_s: 5400
+  args: {agents: 30, agents-per-host: 1, jobs: 600, pegasus-jobs-dir: /root/workloads/jobs_600, runtime: 2400,
+         base-config: campaigns/config_pbft.yml}
+- name: e1-hier270-pbft-linucb-shared
+  timeout_s: 10800
+  args: {agents: 270, agents-per-host: 3, jobs: 5400, pegasus-jobs-dir: /root/workloads/jobs_5400, runtime: 5400,
+         groups-per-coordinator: 3, delegation-policy: bandit, base-config: campaigns/config_pbft_linucb_shared.yml}
+- name: e7f-hier90-pbft-analytic-poisson3
+  companion: python3.11 group_outage.py run --hosts-file agent_hosts.txt --agents 90
+    --group 3 --duration 180 --delay 120 --start-after-log {run_dir}.log --run-dir {run_dir}
+    --out {run_dir}/outage.json
+  args: {agents: 90, agents-per-host: 1, jobs: 1800, pegasus-jobs-dir: /root/workloads/jobs_1800, runtime: 3600,
+         base-config: campaigns/config_pbft.yml, arrival: poisson, arrival-rate: 3.0}
+- name: e7c-hier90-pbft-analytic-poisson3
+  companion: python3.11 group_outage.py run --members 85 --hosts-file agent_hosts.txt
+    --agents 90 --group 3 --duration 180 --delay 120 --start-after-log {run_dir}.log
+    --run-dir {run_dir} --out {run_dir}/outage.json
+  args: {agents: 90, agents-per-host: 1, jobs: 1800, pegasus-jobs-dir: /root/workloads/jobs_1800, runtime: 3600,
+         base-config: campaigns/config_pbft.yml, arrival: poisson, arrival-rate: 3.0}
+- name: e6-hier30-pbft
+  timeout_s: 5400
+  companion: python3.11 partition.py run --hosts-file agent_hosts.txt --sites-file agent_sites.txt
+    --agents 30 --start-after-log {run_dir}.log --delay 60 --duration 180 --out {run_dir}.partition.json
+  args: {agents: 30, agents-per-host: 1, jobs: 600, pegasus-jobs-dir: /root/workloads/jobs_600, runtime: 2400,
+         arrival: poisson, arrival-rate: 2.0, base-config: campaigns/config_pbft.yml}
