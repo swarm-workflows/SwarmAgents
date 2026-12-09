@@ -5,9 +5,8 @@ PBFT cells, at the level of one row per run. PBFT numbers outside RQ4 come from 
 (`../frozen-0bceb349`, `../first-runs-21a2d9bb`). The per-decision and per-job tables and the raw run
 trees are too large for this repository; see "What is not here".
 
-**Status (9 Dec 2026, 01:30 UTC): partial.** 151 of the campaign's runs are in. Still running: the
-three extra PBFT cells (e2r random, e2r LinUCB-shared, Hier-90 PBFT LinUCB-shared equivalence) and runs
-02-03 of the four Hier-990 cells. Re-collect and re-run `agg.py` when they land.
+**Status (9 Dec 2026, 09:00 UTC): complete.** All 168 runs of the campaign ended `ok` (last at 06:11 UTC)
+and are in `runs_wide/isc27-beta.csv`; with the 6 P/S Hier-270 runs, 174 runs in 58 cells.
 
 ## Campaign and code
 
@@ -24,7 +23,7 @@ three extra PBFT cells (e2r random, e2r LinUCB-shared, Hier-90 PBFT LinUCB-share
 
 | Path | What it is | Produced by |
 |---|---|---|
-| `runs_wide/isc27-beta.csv` | One row per run of campaign-isc27-beta whose final outcome is `ok` (151) | `evaluation/collect.py` on the database node, over hardlinked copies of the final run dirs (no `.attempt` dirs) |
+| `runs_wide/isc27-beta.csv` | One row per run of campaign-isc27-beta whose final outcome is `ok` (168) | `evaluation/collect.py` on the database node, over hardlinked copies of the final run dirs (no `.attempt` dirs) |
 | `runs_wide/isc27-rerun-ps-hier270.csv` | The 6 P/S Hier-270 runs | same |
 | `cells.csv` | Mean, sd and n of every numeric column per cell | `python3 agg.py` |
 | `validity.md` | Per-run flags: incomplete, executed twice, dropped sends, restarts | `python3 agg.py` |
@@ -58,6 +57,13 @@ three extra PBFT cells (e2r random, e2r LinUCB-shared, Hier-90 PBFT LinUCB-share
   970 s. With it the run reads 8.2 jobs/s and a 971 s makespan; without it 15.7 jobs/s and 511 s.
   Delegation does not check that the chosen group can run the job at all. `isc27-beta.csv` keeps the
   run as measured.
+- **Job 3067, `e8-hier990-snow-linucb-shared/run02`** (kept as measured; author to decide): a GPU job that
+  coordinator 970 delegated to a leaf group with no GPU agent (the same cause as job 4879). The leaves reported it
+  infeasible six times and it was retired with exit status 1, so the run completed 7,999 of 8,000 jobs. The campaign
+  marked the run `ok`, and `jobs_failed_total` reads 0 for it.
+- **Job 3337, `e8-hier990-pbft-linucb-shared/run02`** (kept as measured): two proposals split the commits of the
+  four-coordinator middle-tier group 970-973 two to two, short of the quorum of 3; the job was restarted at the 300 s
+  reselection timeout and finished at 590.8 s (13.5 jobs/s for the run, 4 restarts).
 - The frozen Hier-990 PBFT row (11 agents per VM, older code) is replaced in the paper by
   `e8-hier990-pbft-analytic` (8 agents per VM on 124 hosts, `agent_hosts_990.txt`,
   `--placement spread-coordinators`).
