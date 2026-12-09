@@ -30,7 +30,7 @@ and are in `runs_wide/isc27-beta.csv`; with the 6 P/S Hier-270 runs, 174 runs in
 | `timecourse/e3ab/` | Profile flip (E3a) and group outage (E3b): `events.csv` (recovery, re-adoption, post-event regret per run), `timecourse.csv` (accuracy/regret per window), `events_f5.csv` (F5 input: frozen PBFT rows + these Snow rows) | `docs/results/e2-c9c980b8/timecourse.py` |
 | `timecourse/e3c-mixshift/` | Mid-run job-mix shift | same |
 | `timecourse/e3c-workday/` | Compressed work day: `workday.csv` (decisions, accuracy and regret per arrival segment) | same |
-| `rq4/e8-hier990-snow-linucb-shared-run01-without-job4879.csv` | The Snow LinUCB Hier-990 run re-collected without job 4879 (see Exclusions) | `collect.py` on a copy of the run with the job removed from `all_jobs.csv` and `level*_jobs.csv` |
+| `rq4/e8-hier990-snow-linucb-shared-run01-without-job4879.csv`, `rq4/e8-hier990-snow-linucb-shared-run02-without-job3067.csv`, `rq4/e8-hier990-pbft-linucb-shared-run02-without-job3337.csv` | The three Hier-990 LinUCB runs re-collected without their outlier job (see Exclusions) | `collect.py` on a copy of the run with the job removed from `all_jobs.csv` and `level*_jobs.csv` |
 
 ## Where each paper number comes from
 
@@ -45,7 +45,7 @@ and are in `runs_wide/isc27-beta.csv`; with the 6 P/S Hier-270 runs, 174 runs in
 | Table VI re-adoption, F5 | `e2b-hier90-snow-*` | `timecourse/e3ab/events.csv`, `events_f5.csv`; F5 via `evaluation/paper/manifest_f5.yml` |
 | Mix-shift sentences | `e2c-mixshift-hier90-snow-*` | `timecourse/e3c-mixshift/events.csv` |
 | Table VI work day, failed jobs | `e2c-workday-hier90-snow-*` | regret = decision-weighted mean of `timecourse/e3c-workday/workday.csv` per run; failed jobs = `exit_failures` |
-| Table VII (Hier-990) | `e8-hier990-*` | `cells.csv`; Snow LinUCB from `rq4/` |
+| Table VII (Hier-990) | `e8-hier990-*` | `cells.csv`; the LinUCB rows substitute the three `rq4/` rows for their runs |
 | RQ5 partition, lost workers, scheduler outage, real workflows | `e6-hier30-snow[-mixed]`, `e7f-hier90-snow-analytic-poisson3`, `e7c-hier90-snow-analytic-poisson3`, `e1-hier90-snow-mixed` | `cells.csv` |
 | Ablation without gossip | `e5-hier90-snow-gossipoff` | `cells.csv` |
 
@@ -55,15 +55,15 @@ and are in `runs_wide/isc27-beta.csv`; with the 6 P/S Hier-270 runs, 174 runs in
   middle-tier coordinator 970 delegated to leaf group 36, which has no GPU agent. The leaves held it as
   infeasible until the 600 s delegation timeout; 970 then re-delegated it and it ran in group 39 at
   970 s. With it the run reads 8.2 jobs/s and a 971 s makespan; without it 15.7 jobs/s and 511 s.
-  Delegation does not check that the chosen group can run the job at all. `isc27-beta.csv` keeps the
-  run as measured.
-- **Job 3067, `e8-hier990-snow-linucb-shared/run02`** (kept as measured; author to decide): a GPU job that
+  Delegation does not check that the chosen group can run the job at all. `isc27-beta.csv` keeps all three
+  runs as measured.
+- **Job 3067, `e8-hier990-snow-linucb-shared/run02`** (excluded, author's decision, 9 Dec): a GPU job that
   coordinator 970 delegated to a leaf group with no GPU agent (the same cause as job 4879). The leaves reported it
   infeasible six times and it was retired with exit status 1, so the run completed 7,999 of 8,000 jobs. The campaign
-  marked the run `ok`, and `jobs_failed_total` reads 0 for it.
-- **Job 3337, `e8-hier990-pbft-linucb-shared/run02`** (kept as measured): two proposals split the commits of the
+  marked the run `ok`, and `jobs_failed_total` reads 0 for it. Without it the run completed all 7,999 remaining jobs.
+- **Job 3337, `e8-hier990-pbft-linucb-shared/run02`** (excluded, author's decision, 9 Dec): two proposals split the commits of the
   four-coordinator middle-tier group 970-973 two to two, short of the quorum of 3; the job was restarted at the 300 s
-  reselection timeout and finished at 590.8 s (13.5 jobs/s for the run, 4 restarts).
+  reselection timeout and finished at 590.8 s (13.5 jobs/s for the run, 4 restarts); without it 15.7 jobs/s and 510 s.
 - The frozen Hier-990 PBFT row (11 agents per VM, older code) is replaced in the paper by
   `e8-hier990-pbft-analytic` (8 agents per VM on 124 hosts, `agent_hosts_990.txt`,
   `--placement spread-coordinators`).
