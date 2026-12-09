@@ -1,0 +1,49 @@
+# Offered-load sweep at Hier-90 (G=1, analytic delegation): PBFT at both tiers and Snow at both tiers under
+# Poisson arrivals of 2, 4 and 5 jobs/s. The 3 jobs/s point is e0-hier90-pbft-analytic-poisson3
+# (campaign-isc27-pp) and e1-hier90-snow-analytic-poisson3 (campaign-isc27-beta). Same fleet, job set, seed and
+# base configs as those cells; the measured drain rate at this fleet is about 4.3 jobs/s.
+out: runs/campaign-isc27-sweep
+defaults:
+  runner: run_test.py
+  repeats: 3
+  retries: 1
+  timeout_s: 7200
+  args:
+    mode: remote
+    agent-type: resource
+    db-host: database
+    agent-hosts-file: agent_hosts.txt
+    master-fleet-size: 270
+    seed: 42
+    rtt-samples: 20
+    all-dtns: true
+    topology: hierarchical
+    hierarchical-level1-agent-type: resource
+    inflight-drain-max-s: 1800
+    groups-per-coordinator: 1
+    agents: 90
+    agents-per-host: 1
+    jobs: 1800
+    pegasus-jobs-dir: /root/workloads/jobs_1800
+    runtime: 3600
+    arrival: poisson
+gate:
+  redis:
+    host: database
+    port: 6379
+  clock_check: ./fix_slice_clocks.sh --check
+  retries: 3
+  wait_s: 300
+cells:
+- name: e9-hier90-pbft-analytic-poisson2
+  args: {base-config: campaigns/config_pbft.yml, arrival-rate: 2.0}
+- name: e9-hier90-snow-analytic-poisson2
+  args: {base-config: campaigns/isc27-rerun/configs-beta/swarm_multi_bfc2.yml, arrival-rate: 2.0}
+- name: e9-hier90-pbft-analytic-poisson4
+  args: {base-config: campaigns/config_pbft.yml, arrival-rate: 4.0}
+- name: e9-hier90-snow-analytic-poisson4
+  args: {base-config: campaigns/isc27-rerun/configs-beta/swarm_multi_bfc2.yml, arrival-rate: 4.0}
+- name: e9-hier90-pbft-analytic-poisson5
+  args: {base-config: campaigns/config_pbft.yml, arrival-rate: 5.0}
+- name: e9-hier90-snow-analytic-poisson5
+  args: {base-config: campaigns/isc27-rerun/configs-beta/swarm_multi_bfc2.yml, arrival-rate: 5.0}
