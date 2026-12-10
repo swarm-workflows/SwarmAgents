@@ -149,6 +149,11 @@ SNOW_DEFAULTS = {
     # Such a round has no sampling error, so the safety argument for a large β does not apply;
     # 0 = off (use `beta` everywhere). Exactly-once never depends on β (the Redis claim does).
     "beta_full_coverage": 0,
+    # Baseline, off by default: skip the vote. An agent that proposes a job (its own selection
+    # computed it as the lowest-cost candidate) claims it at once through the same Redis claim
+    # every decision ends in, so the first claim wins. Same candidates, state and exactly-once
+    # rule as the voted path; the only thing removed is the polling.
+    "direct_claim": False,
 }
 
 
@@ -185,6 +190,7 @@ class GossipConsensusEngine:
         max_inflight: int = SNOW_DEFAULTS["max_inflight"],
         tie_tolerance: float = SNOW_DEFAULTS["tie_tolerance"],
         beta_full_coverage: int = SNOW_DEFAULTS["beta_full_coverage"],
+        direct_claim: bool = SNOW_DEFAULTS["direct_claim"],
         # Monotonic by default (§38): every use is a duration or a deadline inside this process,
         # and a stepped wall clock moved round deadlines and finalize latencies.
         time_fn: Callable[[], float] = time.monotonic,
@@ -198,6 +204,7 @@ class GossipConsensusEngine:
         self.beta = int(beta)
         # 0 (or less) disables it; otherwise at least 1.
         self.beta_full_coverage = max(0, int(beta_full_coverage or 0))
+        self.direct_claim = bool(direct_claim)
         self.max_rounds = int(max_rounds)
         self.round_timeout_s = float(round_timeout_s)
         self.tick_interval_s = float(tick_interval_s)
@@ -687,6 +694,9 @@ class GossipConsensusEngine:
         Per-(job, peer) sends measured ~2,900/s at a 10-coordinator tier (~5x the pool
         drain rate) once the data-layer fixes let proposals arrive full-rate; batching
         makes wire demand proportional to peer count, not in-flight decisions."""
+        if self.direct_claim:
+            self._finalize(state, self.agent_id, reason="direct-claim")
+            return None
         peers, full = self._pick_query_peers_cov(exclude=self.agent_id)
         if not peers:
             # No peers yet — degenerate single-node case: claim immediately.

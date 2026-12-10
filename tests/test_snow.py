@@ -612,3 +612,35 @@ class SnowTieToleranceTests(unittest.TestCase):
     def test_yields_are_reported(self):
         eng, _ans = self._answer(0.99, 1.00)
         self.assertEqual(eng.consensus_stats()["tolerance_yields"], 1)
+
+
+class SnowDirectClaimTests(unittest.TestCase):
+    """`direct_claim`: a proposer claims at once, with no query sent (the no-vote baseline)."""
+
+    def test_claims_without_polling(self):
+        eng, host, transport, cas = _make_engine(k=3, beta=2)
+        eng.direct_claim = True
+        eng.propose([ProposalInfo(p_id="p-1", object_id="job-1", cost=1.0, agent_id="1")])
+        eng._tick(now=0.0)
+        self.assertEqual(cas.get("job-1"), 1)
+        self.assertEqual(host.leader_events, ["job-1"])
+        self.assertEqual(_query_batches(transport), [])
+
+    def test_first_claim_wins_and_the_other_proposer_commits_to_it(self):
+        cas = _FakeCAS()
+        e1, h1, t1, _ = _make_engine(agent_id=1, peers=[2], cas=cas)
+        e2, h2, t2, _ = _make_engine(agent_id=2, peers=[1], cas=cas)
+        for e in (e1, e2):
+            e.direct_claim = True
+        e1.propose([ProposalInfo(p_id="p1", object_id="job-x", cost=1.0, agent_id="1")])
+        e2.propose([ProposalInfo(p_id="p2", object_id="job-x", cost=1.0, agent_id="2")])
+        e1._tick(now=0.0)
+        e2._tick(now=0.0)
+        self.assertEqual(cas.get("job-x"), 1)
+        self.assertEqual(h1.leader_events, ["job-x"])
+        self.assertEqual(h2.leader_events, [])
+        self.assertEqual(h2.participant_events, [("job-x", 1)])
+
+    def test_off_by_default(self):
+        eng, _h, _t, _c = _make_engine()
+        self.assertFalse(eng.direct_claim)

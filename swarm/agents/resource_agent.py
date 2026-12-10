@@ -627,6 +627,7 @@ class ResourceAgent(Agent):
                     max_inflight=int(snow_get("max_inflight")),
                     tie_tolerance=float(snow_get("tie_tolerance")),
                     beta_full_coverage=int(snow_get("beta_full_coverage") or 0),
+                    direct_claim=bool(snow_get("direct_claim")),
                 )
             return ConsensusEngine(agent_id, host, transport, router=router,
                                    counter_margin=resolve_pbft_counter_margin(consensus_cfg))

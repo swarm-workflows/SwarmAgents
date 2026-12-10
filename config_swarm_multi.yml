@@ -302,6 +302,8 @@ consensus:
   # snow_tiers:
   #   level0: {beta_full_coverage: 3}
   #   coordinator: {beta_full_coverage: 3}
+    direct_claim: false      # baseline: a proposer claims at once through the same Redis
+                             # claim, with no vote
 
 # Failure detection — Phase 1 of the gossip-consensus migration (see
 # docs/GOSSIP_CONSENSUS_DESIGN.md). With `protocol: swim`, the SWIM membership

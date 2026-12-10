@@ -89,6 +89,7 @@ TOKEN_FACTORS: dict[str, tuple[str, Any]] = {
     "pbft": ("engine", "pbft"),
     "snow": ("engine", "snow"),
     "hybrid": ("engine", "hybrid"),
+    "claim": ("engine", "claim"),
     "snowloc": ("engine", "snow"),
     "snowtuned": ("engine", "snow"),
     # delegation policy
