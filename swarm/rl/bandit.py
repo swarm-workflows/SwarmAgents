@@ -404,6 +404,36 @@ class LinUCBPolicy(BanditPolicy):
             self._init_model(self.dim)
 
 
+class FixedRulePolicy(BanditPolicy):
+    """A fixed rule over the contextual policies' own context: no model, nothing learned.
+
+    Picks the eligible group with the lowest ``inflight + failure_weight * failure_rate``, both
+    read from the context vector the manager builds for LinUCB (``grp_inflight``, and
+    ``grp_type_failure_rate`` or ``grp_failure_rate``), so it sees exactly the state a learner
+    sees and sits behind the same load guard. The baseline that asks whether learning adds
+    anything to the context. Exact ties are broken uniformly at random, as is a decision made
+    without a context."""
+
+    def __init__(self, idx_inflight: int, idx_failure: int, failure_weight: float = 1.0):
+        super().__init__()
+        self.idx_inflight = int(idx_inflight)
+        self.idx_failure = int(idx_failure)
+        self.failure_weight = float(failure_weight)
+
+    def score(self, x: np.ndarray) -> float:
+        return float(x[self.idx_inflight]) + self.failure_weight * float(x[self.idx_failure])
+
+    def select_arm(self, eligible_arms: List[int],
+                   context: Optional[Dict[int, np.ndarray]] = None) -> int:
+        for arm in eligible_arms:
+            self.ensure_arm(arm)
+        if not context or any(context.get(a) is None for a in eligible_arms):
+            return random.choice(list(eligible_arms))
+        scores = {a: self.score(context[a]) for a in eligible_arms}
+        best = min(scores.values())
+        return random.choice([a for a in eligible_arms if scores[a] <= best + 1e-12])
+
+
 class DisjointLinUCBPolicy(LinUCBPolicy):
     """LinUCB with ONE ridge model PER ARM (disjoint LinUCB, Li et al. 2010).
 

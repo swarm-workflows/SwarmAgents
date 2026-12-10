@@ -33,6 +33,7 @@ import numpy as np
 import math
 
 from swarm.rl.bandit import (BanditPolicy, DisjointLinUCBPolicy, EpsilonGreedyPolicy,
+                             FixedRulePolicy,
                              LinTSPolicy, LinUCBPolicy, UCB1Policy)
 from swarm.rl.context import ContextExtractor, GroupSnapshot
 
@@ -161,7 +162,10 @@ class MABManager:
     #: through to epsilon-greedy while `get_stats` reported the configured name, so a run
     #: configured `LinUCB` (the spelling CLAUDE.md used) ran epsilon-greedy under the LinUCB
     #: label (code review 2026-10-05 §30). Matched case-insensitively for that reason.
-    ALGORITHMS = ("epsilon_greedy", "ucb1", "linucb", "lin_ts")
+    ALGORITHMS = ("epsilon_greedy", "ucb1", "linucb", "lin_ts", "rule")
+    #: `mab.rule.failure`: which recent failure rate the fixed rule penalizes, the group's rate
+    #: for the job's type or its rate over all jobs.
+    RULE_FAILURE = {"type": "grp_type_failure_rate", "group": "grp_failure_rate"}
     #: `mab.linucb.model`: one ridge model shared by every arm (the original design) or one per
     #: arm. Unknown values raise, like `algorithm`; `shared` is the one default.
     LINUCB_MODELS = ("shared", "disjoint")
@@ -174,6 +178,21 @@ class MABManager:
                              f"{', '.join(self.ALGORITHMS)}")
         config["algorithm"] = algorithm
         step_size = config.get("step_size", None)
+        if algorithm == "rule":
+            # Not a learner, but contextual: it needs the same context vectors and the failure
+            # windows that only a contextual manager maintains.
+            self.extractor = ContextExtractor(config.get("context", {}))
+            rule_cfg = config.get("rule", {}) or {}
+            failure = str(rule_cfg.get("failure", "type")).strip().lower()
+            if failure not in self.RULE_FAILURE:
+                raise ValueError(f"mab.rule.failure {rule_cfg.get('failure')!r} is not one of "
+                                 f"{', '.join(self.RULE_FAILURE)}")
+            names = self.extractor.feature_names
+            return FixedRulePolicy(
+                idx_inflight=names.index("grp_inflight"),
+                idx_failure=names.index(self.RULE_FAILURE[failure]),
+                failure_weight=rule_cfg.get("failure_weight", 1.0),
+            )
         if algorithm in ("linucb", "lin_ts"):
             self.extractor = ContextExtractor(config.get("context", {}))
             linucb_cfg = config.get("linucb", {})
@@ -539,7 +558,7 @@ class MABManager:
                 "policy_state": self.policy.get_state(),
             }
             if self.contextual:
-                theta = self.policy.theta
+                theta = getattr(self.policy, "theta", None)  # the fixed rule has no model
                 stats["context"] = {
                     "schema_version": self.extractor.schema_version,
                     "feature_names": self.extractor.feature_names,

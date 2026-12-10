@@ -100,6 +100,8 @@ TOKEN_FACTORS: dict[str, tuple[str, Any]] = {
     "eps": ("policy", "epsilon_greedy"),
     "greedy": ("policy", "greedy"),
     "random": ("policy", "random"),
+    "ruletype": ("policy", "rule_type"),
+    "rulegroup": ("policy", "rule_group"),
     "roundrobin": ("policy", "round_robin"),
     "sparrow": ("policy", "sparrow"),
     # LLM model family

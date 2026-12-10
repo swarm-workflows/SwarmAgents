@@ -654,3 +654,61 @@ class TestContextExtractor:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+class TestFixedRulePolicy:
+    """The non-learning baseline: lowest in-flight plus failure penalty, read from the context."""
+
+    def _policy(self, **kw):
+        from swarm.rl.bandit import FixedRulePolicy
+        return FixedRulePolicy(idx_inflight=0, idx_failure=1, **kw)
+
+    def test_picks_lowest_failure_then_load(self):
+        p = self._policy()
+        ctx = {1: np.array([0.00, 0.5]), 2: np.array([0.03, 0.1]), 3: np.array([0.01, 0.1])}
+        assert p.select_arm([1, 2, 3], context=ctx) == 3
+        assert p.select_top_k([1, 2, 3], 2, context=ctx) == [3, 2]
+
+    def test_updates_do_not_change_the_choice(self):
+        p = self._policy()
+        ctx = {1: np.array([0.0, 0.2]), 2: np.array([0.0, 0.1])}
+        for _ in range(50):
+            p.update(2, -1.0, context=ctx[2])
+        assert p.select_arm([1, 2], context=ctx) == 2
+
+    def test_ties_and_missing_context_are_random(self):
+        random.seed(5)
+        p = self._policy()
+        ctx = {1: np.array([0.0, 0.0]), 2: np.array([0.0, 0.0])}
+        assert {p.select_arm([1, 2], context=ctx) for _ in range(40)} == {1, 2}
+        assert {p.select_arm([1, 2]) for _ in range(40)} == {1, 2}
+
+    def test_manager_builds_rule_on_the_linucb_context(self):
+        from swarm.rl.bandit import FixedRulePolicy
+        from swarm.rl.mab_manager import MABManager
+        for failure, name in (("type", "grp_type_failure_rate"), ("group", "grp_failure_rate")):
+            m = MABManager(agent_id=1, child_groups=[1, 2], repository=None, logger=None,
+                           config={"algorithm": "rule", "rule": {"failure": failure}})
+            assert isinstance(m.policy, FixedRulePolicy) and m.contextual
+            names = m.extractor.feature_names
+            assert names[m.policy.idx_failure] == name
+            assert names[m.policy.idx_inflight] == "grp_inflight"
+            m.get_stats()
+        with pytest.raises(ValueError):
+            MABManager(agent_id=1, child_groups=[1, 2], repository=None, logger=None,
+                       config={"algorithm": "rule", "rule": {"failure": "x"}})
+
+    def test_manager_routes_away_from_a_group_that_failed_this_job_type(self):
+        from types import SimpleNamespace
+        from swarm.rl.mab_manager import MABManager
+        m = MABManager(agent_id=1, child_groups=[1, 2], repository=None, logger=None,
+                       config={"algorithm": "rule", "context": {"job_types": ["a", "b"]}})
+
+        def job(i, t):
+            return SimpleNamespace(job_id=f"j{i}", job_type=t, core=1, ram=1, disk=1, gpu=0,
+                                   wall_time=1, data_in=[], data_out=[])
+        m.record_external_selection(job(0, "a"), [1])
+        m.report_outcome(1, "j0", success=False)
+        m.record_external_selection(job(1, "b"), [2])
+        m.report_outcome(2, "j1", success=True)
+        assert all(m.select_groups([1, 2], job=job(10 + i, "a"), top_k=1) == [2] for i in range(5))
