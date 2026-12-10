@@ -1,6 +1,7 @@
 # F1 (flat-mesh completion; hierarchy p95, P/P against S/S) and F2 (consensus messages per job,
 # coordinator decision p95) for the ISC'27 paper, 8 Dec 2026.
-# PBFT: frozen-0bceb349 hierarchy cells (5 runs) and the first-runs-21a2d9bb mesh cells.
+# PBFT: hierarchy P/P analytic from runs/campaign-isc27-pp (same code as the Snow cells, 3 runs; collected on the
+# db node into /root/collect-pp2) and the first-runs-21a2d9bb mesh cells.
 # Snow S/S, S/P, P/S at Hier-90, S/S and S/P at Hier-270, Mesh: runs/campaign-isc27-beta (beta_full_coverage 2,
 # 3 runs; collected on the db node into /root/collect-rq12, run_dir rewritten to cell/runNN).
 # P/S at Hier-270: runs/campaign-isc27-rerun (its 27-coordinator tier samples, so beta is unchanged).
@@ -11,11 +12,17 @@ sources:
   - name: e1-hier270
     runs_wide: ../../runs/collect-frozen/e1-hier270/runs_wide.csv
     campaign: ../../campaigns/frozen-0bceb349/1-e1-hier270.yml
-    drop_cells: {engines: [snow, hybrid], why: "Snow at limit 16; superseded by isc27-beta"}
+    drop_cells:
+      engines: [snow, hybrid]
+      cells: [e0-hier270-pbft-analytic, e0-hier270-pbft-analytic-poisson7]
+      why: "Snow at limit 16, superseded by isc27-beta; P/P analytic superseded by the same-code re-run isc27-pp"
   - name: e0-e1-hier30-hier90
     runs_wide: ../../runs/collect-frozen/e0-e1-hier30-hier90/runs_wide.csv
     campaign: ../../campaigns/frozen-0bceb349/2-e0-e1-hier30-hier90.yml
-    drop_cells: {engines: [snow, hybrid], why: "Snow at limit 16; superseded by isc27-beta"}
+    drop_cells:
+      engines: [snow, hybrid]
+      cells: [e0-hier30-pbft-analytic, e0-hier90-pbft-analytic, e0-hier90-pbft-analytic-poisson3]
+      why: "Snow at limit 16, superseded by isc27-beta; P/P analytic superseded by the same-code re-run isc27-pp"
   - name: first-runs-21a2d9bb
     runs_wide: ../../docs/results/first-runs-21a2d9bb/runs_wide.csv
     campaign: ../../campaigns/first-runs-21a2d9bb.yml
@@ -33,3 +40,8 @@ sources:
     runs_wide: ../../runs/collect-beta/rq12/runs_wide.csv
     campaign: ../../campaigns/isc27-rerun/isc27-beta.yml
     drop_cells: {cells: [e5-hier90-snow-gossipoff], why: "not a figure cell"}
+  - name: isc27-pp
+    # P/P analytic at Hier-30/90/270 re-run on the Snow cells' code (10 Dec), 3 runs each.
+    runs_wide: ../../runs/collect-pp/runs_wide.csv
+    campaign: ../../campaigns/isc27-rerun/isc27-pp-rerun.yml
+    drop_cells: {cells: [e1-hier270-pbft-linucb-shared, e7f-hier90-pbft-analytic-poisson3], why: "not a figure cell"}
